@@ -2,6 +2,7 @@
 
 namespace Tests\Unit;
 
+use Awove\Vault\Files;
 use Awove\Vault\Imports\MondayAsset;
 use Awove\Vault\Imports\MondayPlan;
 use Awove\Vault\Imports\MondaySnapshot;
@@ -166,6 +167,40 @@ class VaultMondayImportTest extends TestCase
         $changed['items'][0]['column_values'][0]['files'][0]['asset_id'] = '12345002';
         $this->expectException(HttpException::class);
         app(MondayAsset::class)->location($plan, $node, $occurrence, $column, $changed);
+    }
+
+    public function test_valid_provider_extension_spellings_use_the_same_native_pdf_checks_and_preserve_raw_provenance(): void
+    {
+        $plan = MondayPlan::validate(\mviFilePlan(\mviPlanData()), str_repeat('a', 64));
+        $node = $plan->data['nodes'][0];
+        $column = \mviFileSourceData()['items'][0]['column_values'][1];
+        foreach (['pdf', 'PDF', '.pdf', '.PDF'] as $raw) {
+            $data = \mviAssetData();
+            $data['items'][0]['column_values'][0]['files'][0]['asset']['file_extension'] = $raw;
+            [$location, $source] = app(MondayAsset::class)->location($plan, $node, $node['asset_occurrences'][0], $column, $data);
+            $info = app(Files::class)->information($source['original_name'], \mviFileBytes());
+            $this->assertSame('pdf', $location->extension());
+            $this->assertSame($info['extension'], $location->extension());
+            $this->assertSame('application/pdf', $info['mime']);
+            $this->assertSame($raw, $source['file_extension']);
+        }
+    }
+
+    public function test_provider_extension_normalization_rejects_malformed_unsupported_and_mismatched_tokens(): void
+    {
+        $plan = MondayPlan::validate(\mviFilePlan(\mviPlanData()), str_repeat('a', 64));
+        $node = $plan->data['nodes'][0];
+        $column = \mviFileSourceData()['items'][0]['column_values'][1];
+        foreach (['..pdf', 'pdf.', '.pdf ', ' .pdf', 'pdf/path', 'pdf\\path', ".pdf\n", '', '.', '.exe', 'xlsx', '.jpg', 'application/pdf', str_repeat('a', 17)] as $raw) {
+            $data = \mviAssetData();
+            $data['items'][0]['column_values'][0]['files'][0]['asset']['file_extension'] = $raw;
+            try {
+                app(MondayAsset::class)->location($plan, $node, $node['asset_occurrences'][0], $column, $data);
+                $this->fail('An invalid or mismatched extension must be refused.');
+            } catch (HttpException $error) {
+                $this->assertSame(422, $error->getStatusCode());
+            }
+        }
     }
 
     public function test_real_numeric_update_identifiers_remain_exact_strings_in_scope_and_snapshot(): void
