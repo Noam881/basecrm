@@ -157,6 +157,7 @@
     "The recovery code is invalid or already used.": "קוד השחזור שגוי או כבר נוצל.",
     "The secure content is too large.": "התוכן המאובטח גדול מדי.",
     "The secure document could not be read.": "לא ניתן לקרוא את המסמך המאובטח.",
+    "The source import could not be completed. Retry the retained request after reviewing the issue.": "לא ניתן להשלים את ייבוא המקור. לאחר בדיקת התקלה, יש לנסות שוב את הבקשה שנשמרה.",
     "The vault email could not be delivered. Request a new challenge.": "לא ניתן לשלוח את אימייל האימות לכספת. יש לבקש אתגר אימות חדש.",
     "The vault email token is invalid, expired or already used.": "קישור אימות הכספת שגוי, פג תוקף או כבר נוצל.",
     "The vault enrollment invitation is invalid or expired. Ask an authorized administrator.": "ההזמנה לכספת שגויה או פגת תוקף. יש לפנות למנהל מורשה.",

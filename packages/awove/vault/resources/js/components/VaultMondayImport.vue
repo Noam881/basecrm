@@ -7,7 +7,9 @@ import {
     request,
     securityGeneration,
     useVaultSecurity,
+    VaultRequestError,
 } from "../security";
+import { importFailureLabel, retainedImportKey } from "../import-state";
 
 interface Progress {
     total: number;
@@ -30,6 +32,7 @@ const message = ref("");
 let requestKey: string | null = null;
 let fileRequestKey: string | null = null;
 let operation = 0;
+let loadRevision = 0;
 const security = useVaultSecurity(() => {
     operation++;
     progress.value = null;
@@ -38,19 +41,43 @@ const security = useVaultSecurity(() => {
 });
 async function load() {
     if (!isUnlocked()) return;
+    const captured = securityGeneration();
+    const started = operation;
+    const revision = ++loadRevision;
     try {
-        progress.value = await request<Progress>(
+        const next = await request<Progress>(
             "/vault/api/imports/monday",
             "GET",
             undefined,
             true,
         );
-        requestKey = progress.value.pending_request_key;
-        fileRequestKey = progress.value.pending_file_request_key;
-    } catch {
-        message.value = t(
-            "The approved import is unavailable. Contact the installation operator.",
+        if (
+            !currentGeneration(captured) ||
+            started !== operation ||
+            revision !== loadRevision
+        )
+            return;
+        const item = retainedImportKey(requestKey, next.pending_request_key);
+        const file = retainedImportKey(
+            fileRequestKey,
+            next.pending_file_request_key,
         );
+        progress.value = next;
+        requestKey = item.key;
+        fileRequestKey = file.key;
+        if (item.restoredDifferent || file.restoredDifferent)
+            message.value = t(
+                "The server restored a retained import request. Review the progress before continuing.",
+            );
+    } catch {
+        if (
+            currentGeneration(captured) &&
+            started === operation &&
+            revision === loadRevision
+        )
+            message.value = t(
+                "The approved import is unavailable. Contact the installation operator.",
+            );
     }
 }
 watch(
@@ -113,18 +140,28 @@ async function run(phase: "items" | "files", maximum: 1 | 5 = 5) {
                 break;
             }
         }
-        if (currentGeneration(captured) && !message.value)
+        if (
+            currentGeneration(captured) &&
+            started === operation &&
+            !message.value
+        )
             message.value = t(
                 "Batch finished. Continue while the Vault is unlocked.",
             );
-    } catch {
-        if (currentGeneration(captured))
+    } catch (error) {
+        if (currentGeneration(captured) && started === operation)
             message.value = t(
-                "Import stopped. Retry the retained request after reviewing the issue.",
+                importFailureLabel(
+                    error instanceof VaultRequestError
+                        ? error.importFailure
+                        : undefined,
+                    error instanceof VaultRequestError ? error.code : 0,
+                ),
             );
     } finally {
         if (started === operation) busy.value = false;
-        if (changed) emit("imported");
+        if (changed && currentGeneration(captured) && started === operation)
+            emit("imported");
     }
 }
 </script>

@@ -6,7 +6,9 @@ import {
     request,
     securityGeneration,
     useVaultSecurity,
+    VaultRequestError,
 } from "../security";
+import { importFailureLabel, retainedImportKey } from "../import-state";
 
 interface Progress {
     total: number;
@@ -21,6 +23,7 @@ const busy = ref(false);
 const message = ref("");
 let key: string | null = null;
 let operation = 0;
+let loadRevision = 0;
 const security = useVaultSecurity(() => {
     operation++;
     progress.value = null;
@@ -29,6 +32,8 @@ const security = useVaultSecurity(() => {
 });
 async function load() {
     const captured = securityGeneration();
+    const started = operation;
+    const revision = ++loadRevision;
     try {
         const result = await request<Progress>(
             "/vault/api/imports/monday/workdocs",
@@ -36,11 +41,25 @@ async function load() {
             undefined,
             true,
         );
-        if (!currentGeneration(captured)) return;
+        if (
+            !currentGeneration(captured) ||
+            started !== operation ||
+            revision !== loadRevision
+        )
+            return;
+        const retained = retainedImportKey(key, result.pending_request_key);
         progress.value = result;
-        key = result.pending_request_key;
+        key = retained.key;
+        if (retained.restoredDifferent)
+            message.value = t(
+                "The server restored a retained import request. Review the progress before continuing.",
+            );
     } catch {
-        if (currentGeneration(captured))
+        if (
+            currentGeneration(captured) &&
+            started === operation &&
+            revision === loadRevision
+        )
             message.value = t(
                 "The approved import is unavailable. Contact the installation operator.",
             );
@@ -76,10 +95,15 @@ async function run() {
             message.value = t("Protected workdoc accepted.");
         } else
             message.value = t("Import source records before their workdocs.");
-    } catch {
-        if (currentGeneration(captured))
+    } catch (error) {
+        if (currentGeneration(captured) && started === operation)
             message.value = t(
-                "Import stopped. Retry the retained request after reviewing the issue.",
+                importFailureLabel(
+                    error instanceof VaultRequestError
+                        ? error.importFailure
+                        : undefined,
+                    error instanceof VaultRequestError ? error.code : 0,
+                ),
             );
     } finally {
         if (started === operation) busy.value = false;

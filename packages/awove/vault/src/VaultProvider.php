@@ -4,6 +4,7 @@ namespace Awove\Vault;
 
 use Awove\Core\Modules;
 use Awove\Vault\Http\NoStore;
+use Awove\Vault\Imports\MondaySourceFailure;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Auth\Events\Logout;
@@ -59,6 +60,10 @@ class VaultProvider extends ServiceProvider
                 default => 'Unable to complete the vault request.',
             };
             $body = ['message' => (string) __($message)];
+            if ($error instanceof MondaySourceFailure) {
+                $body = ['message' => (string) __('The source import could not be completed. Retry the retained request after reviewing the issue.'),
+                    'import_error' => ['phase' => $error->phase, 'category' => $error->category]];
+            }
             if ($error instanceof ValidationException) {
                 $body['errors'] = $error->errors();
             }
