@@ -351,6 +351,41 @@ it('imports only the exact frozen file occurrence into native encryption and rep
     Http::assertSentCount(2);
 });
 
+it('retries a retained file UUID with a dotted PDF extension and keeps its exact raw source provenance', function () {
+    $f = mviFileFixture($this);
+    $before = app(Unlocks::class)->status($f['request']);
+    Http::swap(new Factory);
+    Http::preventStrayRequests();
+    $attempt = 0;
+    Http::fake(['https://api.monday.com/v2' => function () use (&$attempt) {
+        $data = mviAssetData();
+        $data['items'][0]['column_values'][0]['files'][0]['asset']['file_extension'] = ++$attempt === 1 ? '.pdf ' : '.PDF';
+
+        return Http::response(['data' => $data], 200, ['API-Version' => '2026-10']);
+    }]);
+    try {
+        app(MondayFiles::class)->next($f['request']);
+        $this->fail('A malformed extension must be refused before any file download or claim.');
+    } catch (HttpException $error) {
+        expect($error->getStatusCode())->toBe(422);
+    }
+    $pending = ImportFileTransfer::sole();
+    expect($pending->request_key)->toBe($f['file_key'])->and($pending->state)->toBe('pending')->and($pending->operation_id)->toBeNull()
+        ->and(Attachment::count())->toBe(0)->and($f['downloader']->calls)->toBe(0);
+    $result = app(MondayFiles::class)->next($f['request']);
+    $transfer = ImportFileTransfer::sole();
+    $read = app(Files::class)->inspectStored($f['request'], Attachment::sole());
+    expect($result['state'])->toBe('verified')->and($transfer->id)->toBe($pending->id)
+        ->and($transfer->request_key)->toBe($f['file_key'])->and($transfer->state)->toBe('committed')
+        ->and($read['metadata']['source']['file_extension'])->toBe('.PDF')->and($read['metadata']['mime'])->toBe('application/pdf')
+        ->and($read['plaintext'])->toBe(mviFileBytes())
+        ->and(app(MondayFiles::class)->next($f['request'])['replayed'])->toBeTrue()
+        ->and(Attachment::count())->toBe(1)->and(ImportFileTransfer::count())->toBe(1)->and($f['downloader']->calls)->toBe(1)
+        ->and(Operation::where('result_target_type', 'vault.file')->count())->toBe(1)
+        ->and(app(Unlocks::class)->status($f['request'])['expires_at'])->toBe($before['expires_at']);
+    Http::assertSentCount(2);
+});
+
 it('retains journal-owned ciphertext when the file SQL transaction rolls back and cleanup keeps the ledger quarantined', function () {
     $f = mviFileFixture($this);
     Event::listen('eloquent.creating: '.Attachment::class, fn () => throw new RuntimeException('Fictional SQL failure.'));

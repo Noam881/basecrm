@@ -59,14 +59,17 @@ class MondayAsset
         $asset = $file['asset'] ?? null;
         abort_unless(is_array($asset) && ($asset['id'] ?? null) === $occurrence['id'] && is_string($asset['name'] ?? null)
             && is_string($asset['file_extension'] ?? null) && is_int($asset['file_size'] ?? null) && $asset['file_size'] > 0 && $asset['file_size'] <= Files::MAX_BYTES
-            && Files::supports(strtolower($asset['file_extension'])) && strtolower(pathinfo($asset['name'], PATHINFO_EXTENSION)) === strtolower($asset['file_extension']) && array_key_exists('created_at', $asset)
+            && preg_match('/^\.?[A-Za-z0-9]{1,16}$/D', $asset['file_extension']) === 1 && array_key_exists('created_at', $asset)
             && ($asset['created_at'] === null || is_string($asset['created_at'])) && is_string($asset['public_url'] ?? null), 422);
+        // Normalize only the operational token; the original provider spelling remains in encrypted provenance.
+        $extension = strtolower(ltrim($asset['file_extension'], '.'));
+        abort_unless(Files::supports($extension) && strtolower(pathinfo($asset['name'], PATHINFO_EXTENSION)) === $extension, 422);
         $source = ['provider' => 'monday', 'asset_id' => $occurrence['id'], 'board_id' => $node['board_id'], 'item_id' => $node['id'],
             'column_id' => $occurrence['column_id'], 'source_index' => $occurrence['index'], 'original_name' => $asset['name'], 'column_name' => $file['name'],
             'file_extension' => $asset['file_extension'], 'created_at' => $asset['created_at'], 'column_created_at' => $file['created_at'],
             'creator' => $file['creator'], 'creator_id' => $file['creator_id']];
         abort_unless(strlen(json_encode($source, JSON_THROW_ON_ERROR)) <= 32768, 422);
-        $location = AssetLocation::fromSource($asset['id'], $asset['name'], strtolower($asset['file_extension']), $asset['file_size'], $asset['public_url']);
+        $location = AssetLocation::fromSource($asset['id'], $asset['name'], $extension, $asset['file_size'], $asset['public_url']);
 
         return [$location, $source];
     }
