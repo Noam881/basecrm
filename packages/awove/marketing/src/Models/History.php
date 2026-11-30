@@ -26,6 +26,11 @@ class History extends Model
         return ['details' => 'array', 'created_at' => 'datetime'];
     }
 
+    public function getHidden(): array
+    {
+        return $this->kind === 'source-activity' ? [...parent::getHidden(), 'details'] : parent::getHidden();
+    }
+
     protected static function booted(): void
     {
         static::updating(fn () => throw new \LogicException('Marketing history is immutable.'));

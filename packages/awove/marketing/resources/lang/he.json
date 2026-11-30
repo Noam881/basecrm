@@ -174,5 +174,12 @@
     "Original author unavailable": "פרטי הכותב המקורי אינם זמינים",
     "Original time unavailable": "המועד המקורי אינו זמין",
     "Source item": "פריט מקור",
-    "Source board": "לוח מקור"
+    "Source board": "לוח מקור",
+    "Marketing source activity originals": "רשומות פעילות השיווק המקוריות",
+    "Marketing source activities could not be loaded.": "לא ניתן לטעון את רשומות פעילות השיווק המקוריות.",
+    "Source activity originals require import review.": "רשומות הפעילות המקוריות מחייבות סקירת ייבוא.",
+    "No Marketing source activity originals yet.": "אין עדיין רשומות פעילות שיווק מקוריות.",
+    "Source activity ID": "מזהה פעילות המקור",
+    "Original source timestamp": "חותמת הזמן המקורית",
+    "Download exact source activity": "הורדת רשומת הפעילות המקורית המדויקת"
 }

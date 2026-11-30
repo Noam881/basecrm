@@ -11,6 +11,7 @@ class MarketingProvider extends ServiceProvider
     public function register(): void
     {
         $this->app->singleton(Imports\Sources::class);
+        $this->app->singleton(Imports\SourceActivitySources::class);
     }
 
     public function boot(Modules $modules): void
