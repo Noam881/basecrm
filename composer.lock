@@ -42,11 +42,12 @@
             "dist": {
                 "type": "path",
                 "url": "packages/awove/crm-core",
-                "reference": "21ff94eb11062ee0ea683f41e9241c29b59da24d"
+                "reference": "ec027e0c0b7c3d692afe7b17ef212ec884faa0bb"
             },
             "require": {
                 "brick/math": "^1.0",
                 "ext-dom": "*",
+                "ext-sodium": "*",
                 "illuminate/auth": "^13.0",
                 "illuminate/database": "^13.0",
                 "illuminate/queue": "^13.0",
