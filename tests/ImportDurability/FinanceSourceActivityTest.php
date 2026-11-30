@@ -212,6 +212,24 @@ it('rechecks all current native associations after the raw Financial policy', fu
     expect(fn () => app(SourceEvents::class)->entry($f['user'], $r['record_id']))->toThrow(HttpException::class, 'Financial activity references changed.');
 });
 
+it('rechecks canonical custody after raw policy and emits no bytes after a late conflict', function () {
+    $f = financeEventFixture();
+    $r = preserveFinanceEvent($f);
+    $response = app(SourceEvents::class)->export($f['user'], $r['record_id']);
+    $f['policy']->afterPayload = fn () => Mapping::whereKey($r['receipt']['mapping_id'])->update(['state' => 'conflict']);
+    ob_start();
+    $failed = false;
+    try {
+        $response->sendContent();
+    } catch (StreamedResponseException $error) {
+        $inner = $error->getInnerException();
+        $failed = $inner instanceof HttpException && $inner->getStatusCode() === 409;
+    } finally {
+        $bytes = ob_get_clean();
+    }
+    expect($failed)->toBeTrue()->and($bytes)->toBe('')->and(Record::count())->toBe(1)->and(Entry::count())->toBe(1);
+});
+
 it('rolls back late reference changes with the root, provenance and canonical receipt atomically', function () {
     $f = financeEventFixture();
     $other = app(Identities::class)->create($f['user'], 'contacts', ['name' => 'Shira Erez']);
@@ -260,5 +278,5 @@ it('refuses caller-owned transactions and an expired reservation without creatin
     } finally {
         Operation::setEventDispatcher($dispatcher);
     }
-    expect(Record::count())->toBe(0)->and(Entry::count())->toBe(0)->and(Mapping::where('entity_type','activity-event')->count())->toBe(0);
+    expect(Record::count())->toBe(0)->and(Entry::count())->toBe(0)->and(Mapping::where('entity_type', 'activity-event')->count())->toBe(0);
 });

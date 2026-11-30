@@ -116,6 +116,12 @@ final class SourceEvents
         $fresh = $this->review($this->actor($actor), $batch, $d['identity_mapping_id'], $d['board_mapping_id'], $context);
         abort_unless(hash_equals($d['context_fingerprint'], $this->digest('context', [$fresh['facts']]))
             && hash_equals($retained['fingerprint'], $this->fingerprint($record->fresh(), $entry->fresh())), 409, 'Financial activity references changed.');
+        $canonical = $this->canonical->assertCustody($batch, $identity, 'finance.history-record');
+        $accepted = $operation->fresh();
+        abort_unless($canonical && $canonical->id === $mapping->id && $canonical->state === 'verified' && $canonical->target_id === (string) $recordId
+            && $accepted && $accepted->state === 'verified' && $accepted->mapping_id === $canonical->id && $accepted->result_target_type === 'finance.history-record'
+            && $accepted->result_target_id === (string) $recordId && hash_equals($accepted->source_fingerprint, $sourceHash)
+            && hash_equals($accepted->result_fingerprint, $retained['fingerprint']), 409, 'Financial activity canonical receipt changed.');
         $this->actor($actor);
 
         return ['schema' => 1, 'custodian' => 'finance', 'provider' => $batch->provider, 'account_id' => $batch->source_account,
