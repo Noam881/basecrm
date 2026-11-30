@@ -93,7 +93,7 @@ class DocumentImporter
             return $this->importFile($actor, $boundary, $batchId, $identityMappingId, $requestKey, $source->data,
                 $intake->file());
         } finally {
-            $intake->close();
+            abort_unless($intake->close(), 503, 'Encrypted import intake cleanup requires review.');
         }
     }
 
