@@ -4,6 +4,8 @@ namespace Awove\Finance\History;
 
 use App\Models\User;
 use Awove\Core\Access as CoreAccess;
+use Awove\Core\Imports\Operation;
+use Awove\Core\Imports\SourceActivityLedger;
 use Awove\Core\Models\Company;
 use Awove\Core\Models\Contact;
 use Awove\Finance\Access as FinanceAccess;
@@ -24,7 +26,10 @@ final class Access
     public static function scope($actor): Builder
     {
         $user = self::actor($actor);
-        $query = FinanceAccess::scope(Record::query(), $user, 'history');
+        $query = FinanceAccess::scope(Record::query(), $user, 'history')
+            ->whereNotIn('finance_history_records.operation_id', Operation::select('crm_import_operations.id')
+                ->join('crm_import_mappings', 'crm_import_mappings.id', '=', 'crm_import_operations.mapping_id')
+                ->where('crm_import_mappings.entity_type', 'activity-event')->where('crm_import_mappings.target_role', SourceActivityLedger::TARGET_ROLE));
         $contacts = CoreAccess::identities($user, Contact::class)->select('crm_contacts.id');
         $companies = CoreAccess::identities($user, Company::class)->select('crm_companies.id');
 
