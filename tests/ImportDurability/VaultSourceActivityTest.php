@@ -332,3 +332,22 @@ it('quarantines a changed original without overwriting the accepted encrypted ta
         ->and(Item::count())->toBe(1)->and(Item::findOrFail($r['item_id'])->encrypted_payload)->toBe($cipher)
         ->and(Access::items($f['user'])->count())->toBe(0);
 });
+
+it('emits zero export bytes when canonical custody becomes conflicted during the raw policy', function () {
+    $f = vsaFixture();
+    vsaRetain($f);
+    $response = app(SourceEvents::class)->export($f['request'], $f['boundary'], $f['batch']['id'], $f['identity_map'], $f['board_map'], $f['context']);
+    $f['policy']->afterOriginal = fn () => Mapping::where('entity_type', 'activity-event')->update(['state' => 'conflict']);
+    $error = null;
+    ob_start();
+    try {
+        ($response->getCallback())();
+    } catch (StreamedResponseException $caught) {
+        $error = $caught;
+    } finally {
+        $output = ob_get_clean();
+    }
+    expect($output)->toBe('')->and($error)->toBeInstanceOf(StreamedResponseException::class)
+        ->and($error->getInnerException()->getStatusCode())->toBe(409)
+        ->and(Item::count())->toBe(1)->and(Operation::where('result_target_type', SourceEvents::TARGET_TYPE)->sole()->state)->toBe('verified');
+});

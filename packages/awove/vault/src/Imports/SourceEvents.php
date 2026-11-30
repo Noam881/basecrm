@@ -145,6 +145,14 @@ final class SourceEvents
         $fresh = $this->review($request, $boundary, $batchId, $identityId, $boardId, $context)[2];
         abort_unless(hash_equals($stored['context_fingerprint'], $this->digest('context', [$fresh['facts']]))
             && hash_equals($fingerprint, $this->fingerprint($item->fresh(), $this->unpack($this->records->decrypt($item->fresh())))), 409);
+        $canonical = $this->canonical->assertCustody($batch, $identity, self::TARGET_TYPE);
+        $accepted = $operation->fresh();
+        abort_unless($canonical && $canonical->id === $mapping->id && $canonical->state === 'verified'
+            && $canonical->target_id === $item->id && $accepted && $accepted->state === 'verified'
+            && $accepted->mapping_id === $canonical->id && $accepted->batch_id === $operation->batch_id
+            && $accepted->result_target_type === self::TARGET_TYPE && $accepted->result_target_id === $item->id
+            && hash_equals($accepted->source_fingerprint, $operation->source_fingerprint)
+            && hash_equals($accepted->result_fingerprint, $fingerprint), 409);
         $this->actor($request);
 
         return compact('item', 'originals', 'fingerprint');
