@@ -13,6 +13,7 @@ use Awove\Vault\Files;
 use Awove\Vault\Imports\MondayFiles;
 use Awove\Vault\Imports\MondayImport;
 use Awove\Vault\Imports\MondaySnapshot;
+use Awove\Vault\Imports\MondaySourceFailure;
 use Awove\Vault\Imports\MondayToken;
 use Awove\Vault\Models\Attachment;
 use Awove\Vault\Models\ImportEntry;
@@ -25,6 +26,7 @@ use Awove\Vault\Records;
 use Awove\Vault\Riddle;
 use Awove\Vault\Rotation;
 use Awove\Vault\Unlocks;
+use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Database\Events\TransactionCommitted;
 use Illuminate\Filesystem\Filesystem;
@@ -175,6 +177,102 @@ it('imports one frozen node with a real email-riddle grant and stores exact sour
     Http::assertSentCount(1);
     $f['request']->setJson(new InputBag(['request_key' => (string) Str::uuid()]));
     expect(app(MondayImport::class)->next($f['request'])['state'])->toBe('items-accepted');
+});
+
+it('requests ordinary and capability board columns together while preserving the frozen nine-column scope', function () {
+    $f = mviFixture($this);
+    $data = mviSourceData();
+    for ($index = 1; $index <= 7; $index++) {
+        $id = 'fictional-column-'.$index;
+        $f['plan']['boards'][0]['columns'][] = ['id' => $id, 'type' => 'text'];
+        $data['items'][0]['board']['columns'][] = ['id' => $id, 'type' => 'text', 'title' => 'Fictional field '.$index, 'settings_str' => '{}'];
+        $data['items'][0]['column_values'][] = ['id' => $id, 'type' => 'text', 'text' => 'Fictional exact value', 'value' => '{"text":"fictional"}', 'column' => ['title' => 'Fictional field '.$index]];
+    }
+    file_put_contents($this->mviDirectory.'/plan.json', json_encode($f['plan']));
+    config(['vault.monday_plan_sha256' => hash_file('sha256', $this->mviDirectory.'/plan.json')]);
+    Http::swap(new Factory);
+    Http::preventStrayRequests();
+    Http::fake(['https://api.monday.com/v2' => function ($request) use ($data) {
+        // The provider filters ordinary definitions OUT unless null is explicitly included.
+        if (! str_contains($request['query'], 'columns(capabilities:[null,CALCULATED,VISIBILITY])')) {
+            $data['items'][0]['board']['columns'] = [];
+        }
+        expect($request['query'])->toContain('column_values(ids:$columns,capabilities:[CALCULATED,VISIBILITY])');
+
+        return Http::response(['data' => $data], 200, ['API-Version' => '2026-10']);
+    }]);
+    expect(app(MondayImport::class)->next($f['request'])['state'])->toBe('verified');
+    $original = json_decode(MondaySnapshot::export(app(Records::class)->decrypt(Item::sole())), true);
+    expect($original['original']['board']['columns'])->toHaveCount(9)
+        ->and($original['original']['column_values'])->toHaveCount(8);
+    Http::assertSentCount(1);
+});
+
+it('retains a pending request after a sanitized source failure and accepts only its same-key retry without extending the grant', function (string $failure, int $status, string $phase, string $category) {
+    $f = mviFixture($this);
+    $before = app(Unlocks::class)->status($f['request']);
+    Http::swap(new Factory);
+    Http::preventStrayRequests();
+    $attempt = 0;
+    Http::fake(['https://api.monday.com/v2' => function () use ($failure, &$attempt) {
+        if (++$attempt > 1) {
+            return Http::response(['data' => mviSourceData()], 200, ['API-Version' => '2026-10']);
+        }
+        if ($failure === 'http') {
+            return Http::response('Fictional confidential upstream body', 500);
+        }
+        if ($failure === 'rate') {
+            return Http::response(['errors' => [['message' => 'Fictional confidential rate body', 'extensions' => ['code' => 'RATE_LIMIT_EXCEEDED']]]], 200, ['API-Version' => '2026-10']);
+        }
+        $data = mviSourceData();
+        $data['items'][0]['board']['columns'] = [];
+
+        return Http::response(['data' => $data], 200, ['API-Version' => '2026-10']);
+    }]);
+    try {
+        app(MondayImport::class)->next($f['request']);
+        $this->fail('The incomplete source must be refused.');
+    } catch (MondaySourceFailure $error) {
+        $response = app(ExceptionHandler::class)->render($f['request'], $error);
+        expect($response->getStatusCode())->toBe($status)
+            ->and(json_decode($response->getContent(), true)['import_error'])->toBe(['phase' => $phase, 'category' => $category])
+            ->and($response->getContent())->not->toContain('confidential', 'FICTIONAL-VAULT-IMPORT', 'Yael Cohen')
+            ->and($response->headers->get('Cache-Control'))->toContain('no-store');
+    }
+    expect(Item::count())->toBe(0)->and(ImportEntry::sole()->id)->toBe($f['key'])
+        ->and(ImportEntry::sole()->state)->toBe('pending')->and(ImportEntry::sole()->operation_id)->toBeNull()
+        ->and(app(MondayImport::class)->status($f['request'])['pending_request_key'])->toBe($f['key'])
+        ->and(app(Unlocks::class)->status($f['request'])['unlocked'])->toBeTrue()
+        ->and(app(Unlocks::class)->status($f['request'])['expires_at'])->toBe($before['expires_at']);
+    expect(app(MondayImport::class)->next($f['request'])['state'])->toBe('verified')
+        ->and(app(MondayImport::class)->next($f['request'])['replayed'])->toBeTrue()
+        ->and(Item::count())->toBe(1)->and(ImportEntry::count())->toBe(1)
+        ->and(Operation::where('result_target_type', 'vault.item')->count())->toBe(1)
+        ->and(app(Unlocks::class)->status($f['request'])['expires_at'])->toBe($before['expires_at']);
+    Http::assertSentCount(2);
+})->with([
+    ['http', 502, 'source_query', 'http_error'],
+    ['rate', 429, 'source_query', 'rate_limited'],
+    ['columns', 422, 'source_validation', 'source_mismatch'],
+]);
+
+it('keeps genuine expiry authoritative when a failed source call returns after the fixed grant deadline', function () {
+    $f = mviFixture($this);
+    Http::swap(new Factory);
+    Http::preventStrayRequests();
+    Http::fake(['https://api.monday.com/v2' => function () {
+        $this->travel(301)->seconds();
+
+        return Http::response('Fictional private failure', 500);
+    }]);
+    try {
+        app(MondayImport::class)->next($f['request']);
+        $this->fail('An expired grant must be refused.');
+    } catch (HttpException $error) {
+        expect($error)->not->toBeInstanceOf(MondaySourceFailure::class)->and($error->getStatusCode())->toBe(423);
+    }
+    expect(Item::count())->toBe(0)->and(ImportEntry::sole()->operation_id)->toBeNull();
+    Http::assertSentCount(1);
 });
 
 it('refuses an expired or almost-expired grant before any source call and keeps its window fixed', function (int $seconds) {

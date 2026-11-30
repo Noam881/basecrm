@@ -209,5 +209,11 @@
     "Working…": "בתהליך…",
     "You do not have permission for this Vault action.": "אין לך הרשאה לפעולה הזאת בכספת.",
     "You do not have permission to read this Vault item.": "אין לך הרשאה לקריאת הפריט הזה בכספת.",
-    "Your vault authentication factors changed": "גורמי אימות הכספת שלך השתנו"
+    "Your vault authentication factors changed": "גורמי אימות הכספת שלך השתנו",
+    "The source rate limit was reached. Wait before retrying the retained request.": "הושגה מגבלת הבקשות של המקור. יש להמתין לפני ניסיון חוזר של הבקשה שנשמרה.",
+    "The source connection needs operator review. The retained request was kept.": "החיבור למקור דורש בדיקה של מפעיל המערכת. הבקשה שנשמרה נשמרת לניסיון חוזר.",
+    "The source record needs operator review before retrying. The retained request was kept.": "רשומת המקור דורשת בדיקה של מפעיל המערכת לפני ניסיון חוזר. הבקשה שנשמרה נשמרת לניסיון חוזר.",
+    "The source API version needs operator review. The retained request was kept.": "גרסת ממשק המקור דורשת בדיקה של מפעיל המערכת. הבקשה שנשמרה נשמרת לניסיון חוזר.",
+    "The source import could not be completed. Retry the retained request after reviewing the issue.": "לא ניתן להשלים את ייבוא המקור. לאחר בדיקת התקלה, יש לנסות שוב את הבקשה שנשמרה.",
+    "The server restored a retained import request. Review the progress before continuing.": "השרת שחזר בקשת ייבוא שנשמרה. יש לבדוק את ההתקדמות לפני המשך הפעולה."
 }

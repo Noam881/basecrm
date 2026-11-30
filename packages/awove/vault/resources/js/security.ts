@@ -1,6 +1,7 @@
 import { computed, onBeforeUnmount, onMounted, readonly, ref } from "vue";
 import { t } from "@/lib/i18n";
 import { csrf, type AuthStatus } from "./types";
+import { sourceImportFailure, type SourceImportFailure } from "./import-state";
 const status = ref<AuthStatus | null>(null);
 const remaining = ref(0);
 const ready = ref(false);
@@ -22,6 +23,7 @@ export class VaultRequestError extends Error {
         message: string,
         public code: number,
         public errors: Record<string, string[]> = {},
+        public importFailure?: SourceImportFailure,
     ) {
         super(message);
     }
@@ -157,6 +159,7 @@ export async function request<T>(
                     t("The Vault request could not be completed."),
                 response.status,
                 result.errors ?? {},
+                sourceImportFailure(response.status, result.import_error),
             );
         }
         const result = await response.json();
