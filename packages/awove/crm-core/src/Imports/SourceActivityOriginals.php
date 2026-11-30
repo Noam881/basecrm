@@ -13,6 +13,8 @@ final readonly class SourceActivityOriginals implements JsonSerializable
 {
     public const MAX_DATA_BYTES = 1048576;
 
+    public const EXPORT_HEADER = "Generated source activity original — created by Base CRM, not a CRM action.\n\n";
+
     private function __construct(private array $sourceMetadata, private SensitiveParameterValue $sourceData) {}
 
     public static function from(#[SensitiveParameter] array $input): self

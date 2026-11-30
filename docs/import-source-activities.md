@@ -1,6 +1,6 @@
 # Source activity original contracts
 
-This change provides two pure contracts only. It adds no source fetcher, importer, policy registration, route, permission, database table, native write or user-facing activity. Existing document/history fingerprints and serializers are unchanged.
+This change defines shared exact-original/canonical-identity contracts and an opt-in Core generated source-activity Document adapter. It adds no source fetcher, default policy registration, route, permission or database table. Existing document/history fingerprints and serializers keep their original forms. A server-owned installation policy must explicitly authorize the new source role before use.
 
 ## Exact original
 
@@ -14,11 +14,11 @@ This change provides two pure contracts only. It adds no source fetcher, importe
 
 `SourceActivityIdentity::from()` accepts exactly `boundary`, `provider`, `source_account`, `board_id`, `event_id`, and `revision`. Identifiers are opaque strings and preserve case and leading zeroes; they are never coerced from numbers. A revision is an integer from 1 through 1,000,000.
 
-`family()` returns the fixed ordered five-part event identity, excluding revision. `versioned()` adds the reviewed revision. Matched Item IDs, windows, releases, owners, placement and request UUIDs are deliberately absent. All provider-filter matches therefore refer to the same event family rather than defining separate events. The contracts do not themselves claim, lock, deduplicate or verify source/native state. A future native service must bind this tuple to a metadata-only cross-owner Ledger check and atomic family lock before claiming one canonical artifact. Changed original data, membership evidence or placement requires conflict/review or a separately reviewed revision; it cannot masquerade as an unchanged replay.
+`family()` returns the fixed ordered five-part event identity, excluding revision. `versioned()` adds the reviewed revision. Matched Item IDs, windows, releases, owners, placement and request UUIDs are deliberately absent. All provider-filter matches therefore refer to the same event family rather than defining separate events. The contracts do not themselves claim, lock, deduplicate or verify source/native state. `SourceActivityLedger` binds this tuple to a metadata-only cross-owner check and the existing atomic Ledger mapping/reservation. All modules must use `entity_type=activity-event`, `target_role=source-activity`, and `relation_key=canonical`; the destination type may differ. The guard refuses another custodian before loading any retained raw artifact. Changed original data, membership evidence or placement requires conflict/review or a separately reviewed revision; it cannot masquerade as an unchanged replay.
 
 `SourceActivityOriginals::assertIdentity()` binds the original account/event fields to this identity. The actual board, provider, verified source context, runtime boundary and every native Gate still belong to the server-owned source policy. A syntactically valid identity is not proof of an actual source board or authorization to retain anything.
 
-Observed provider-filter memberships and independently interpreted references remain separate evidence supplied by future typed policies. A filter match does not prove exclusive ownership, and an unresolved reference is not permission to fetch another Item or guess a client. No first-match selection or per-member artifact cloning is permitted.
+`SourceActivityEvidence` keeps observed provider-filter memberships and independently interpreted references separate. A filter match does not prove exclusive ownership, and an unresolved reference is not permission to fetch another Item or guess a client. No first-match selection or per-member artifact cloning is permitted.
 
 ## Retention and review custody
 
@@ -26,15 +26,17 @@ Business ownership and protected review custody are separate. A reviewed policy 
 
 This is not a fallback from known mixed or Marketing ownership into ordinary Core activity. **Marketing module** originals remain behind Marketing authority. Financial originals remain behind Finance authority and all associated identity Gates. Credential signals or an explicit Vault board require the actual normal Vault Request/ImportWindow; this contract does not create a grant or authorize CLI access to Vault originals. Unresolved sensitive custody remains pending protected review.
 
-The smallest later native implementation reuses current storage:
+The Core adapter reuses current storage; the other module adapters remain separate work:
 
-- Confirmed Core or approved ordinary review custody: a genuine generated source-activity Document through the durable private journal/storage/intake path, with a typed `activity-event` source policy and protected detail/export.
+- Core currently supports only revision 1 in an approved internal Company/actual Board import-review context. `importSourceActivity()` requires `SourceActivitySourcePolicy`, retains a genuine `generated-source-activity` Document through the existing durable private journal/encrypted intake, and verifies all referenced mappings and current identity Gates before and after the raw policy. Generic metadata exposes bounded codes, exact timestamp ticks, flags and counts; complete originals/evidence are available only in the protected export.
 - Finance: a dedicated activity-event API using the existing `reference` Record and a provenance facts Entry, never a fake Item, charge, payment or Source column.
 - Marketing: a dedicated typed immutable History entry with a genuine verified context, independent of attribution/canonical fields.
 - Vault: a real Request/ImportWindow-only encrypted Note with atomic Ledger/create/decrypt-readback/finish and its own protected source-history reader.
 
-No additional event tables or generic integration pipeline is required by these contracts. Do not broaden `LegacyPayload`, `OriginalFields`, ordinary comments or canonical business writers to disguise an event. New adapters must preserve the entire exact string, source metadata, all membership evidence and existing module-specific size/ACL limits. Native durable readback, replay/conflict/lost-ack behavior, late authority checks, and unchanged old golden fingerprints remain required before activation. None is claimed by this contract-only change.
+No additional event tables or generic integration pipeline is required by these contracts. Do not broaden `LegacyPayload`, `OriginalFields`, ordinary comments or canonical business writers to disguise an event. New adapters must preserve the entire exact string, source metadata, all membership evidence and existing module-specific size/ACL limits. The Core export contains a fixed provenance header and a JSON envelope; its `originals.data` value round-trips the exact original string, including NUL and non-JSON text. Native generated exports are bounded to 3MiB. An otherwise valid 1MiB original whose escaped complete export exceeds that bound is refused before a journal or native write; it is never truncated. All original metadata, complete membership evidence, custody and current referenced identity associations bind the source fingerprint. Changed revision-1 evidence conflicts rather than creating a second artifact.
+
+Core review reads require fresh `imports.manage`, global Lead/Identity visibility, the Sales capability and all associated identity Gates. The existing document stream rechecks these immediately before sending bytes. A revoked permission cannot leave a previously constructed stream readable. Core review is deliberately broader-access only: unresolved membership is not converted into a guessed client association.
 
 ## Validation
 
-The unit tests are pure: no application/environment bootstrap, source request, SQL, PDO, filesystem storage or native mutation. They exercise opaque string fidelity, metadata precision/types, bounded validation, canonical identity separation, immutable copies, accidental serialization redaction and fixed errors. Native retention/ACL/concurrency behavior is intentionally deferred to the separately reviewed adapters.
+Pure tests exercise exact opaque string fidelity, metadata precision/types, canonical identity separation, typed evidence, immutable copies, accidental serialization redaction and fixed errors. Native durability tests use fictional records in an isolated local test schema and cover complete original readback, replay/conflict, another custodian, export limits, changed references, late permission revocation and lost acknowledgments. No source provider or live target is used by these tests.
