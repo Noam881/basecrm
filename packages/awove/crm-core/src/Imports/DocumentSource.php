@@ -10,8 +10,22 @@ final readonly class DocumentSource
 
     private function __construct(public array $data) {}
 
+    /** The journal's legacy column is a Mapping FK; board sources never masquerade as Item metadata. */
+    public function contextMappingId(): int
+    {
+        return $this->data[$this->isBoardDiscussion() ? 'source_board_mapping_id' : 'source_item_mapping_id'];
+    }
+
+    public function isBoardDiscussion(): bool
+    {
+        return in_array($this->data['kind'], ['generated-board-discussion', 'board-discussion-attachment'], true);
+    }
+
     public static function from(array $input): self
     {
+        if (in_array($input['kind'] ?? null, ['generated-board-discussion', 'board-discussion-attachment'], true)) {
+            return new self(BoardDiscussionSource::validate($input));
+        }
         $reference = ($input['kind'] ?? null) === 'generated-reference';
         $generatedHistory = ($input['kind'] ?? null) === 'generated-history';
         $generatedDocument = ($input['kind'] ?? null) === 'generated-document';

@@ -49,7 +49,11 @@ export interface IdentityDocument {
             | "reply"
             | "generated-reference"
             | "generated-history"
-            | "generated-document";
+            | "generated-document"
+            | "generated-board-discussion"
+            | "board-discussion-attachment";
+        board_id?: string;
+        post_id?: string;
         item_id?: string;
         parent_item_id?: string | null;
         reference_revision?: number;

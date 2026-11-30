@@ -54,6 +54,8 @@ function reviewLabel(flag: string): string {
         "unsupported-phone": "Original phone retained for review",
         source_document_purpose_unresolved:
             "Source document purpose needs review",
+        source_board_discussion_purpose_unresolved:
+            "Board discussion purpose needs review",
     };
     return t(labels[flag] ?? "Recorded source review note");
 }
@@ -70,6 +72,8 @@ function validSource(source: IdentityDocument["source"]): boolean {
             "generated-reference",
             "generated-history",
             "generated-document",
+            "generated-board-discussion",
+            "board-discussion-attachment",
         ].includes(source.kind) ||
         !source.author ||
         (source.author.name !== null &&
@@ -78,6 +82,26 @@ function validSource(source: IdentityDocument["source"]): boolean {
             typeof source.source_created_at !== "string") ||
         (source.source_updated_at !== null &&
             typeof source.source_updated_at !== "string")
+    )
+        return false;
+    if (
+        ["generated-board-discussion", "board-discussion-attachment"].includes(
+            source.kind,
+        ) &&
+        (source.access_scope !== "import-review" ||
+            source.context !== null ||
+            (source.kind === "generated-board-discussion" &&
+                source.reply_id !== null) ||
+            typeof source.board_id !== "string" ||
+            typeof source.post_id !== "string" ||
+            !(
+                source.reply_id === null || typeof source.reply_id === "string"
+            ) ||
+            !Array.isArray(source.review_flags) ||
+            !source.review_flags.includes(
+                "source_board_discussion_purpose_unresolved",
+            ) ||
+            !source.review_flags.every((flag) => typeof flag === "string"))
     )
         return false;
     if (
@@ -365,6 +389,29 @@ function fileSize(bytes: number) {
                         )
                     }}
                     · <bdi>{{ document.source.source_id }}</bdi>
+                </small>
+                <small
+                    v-if="
+                        document.source?.kind ===
+                            'generated-board-discussion' ||
+                        document.source?.kind === 'board-discussion-attachment'
+                    "
+                    class="crm-muted"
+                >
+                    {{
+                        t(
+                            document.source.kind ===
+                                "generated-board-discussion"
+                                ? "Board discussion — import review"
+                                : "Board discussion image — import review",
+                        )
+                    }}
+                    · <bdi>{{ document.source.board_id }}</bdi> ·
+                    <bdi>{{ document.source.post_id }}</bdi>
+                    <template v-if="document.source.reply_id">
+                        · <bdi>{{ document.source.reply_id }}</bdi></template
+                    >
+                    · {{ t("Board discussion purpose needs review") }}
                 </small>
                 <small
                     v-if="document.source?.kind === 'generated-history'"
