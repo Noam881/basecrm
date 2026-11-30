@@ -943,3 +943,64 @@ it('emits zero generated item-description bytes after source Lead access is revo
     }
     expect($error)->toBeInstanceOf(AuthorizationException::class)->and($output)->toBe('')->and(is_resource($stream))->toBeFalse();
 });
+
+it('refuses generated intake cleanup acknowledgement without losing or duplicating its committed document receipt', function (string $kind) {
+    $f = $kind === 'reference' ? generatedReferenceFixture() : internalHistoryDocumentFixture();
+    $import = fn () => $kind === 'reference' ? importGeneratedReference($f) : importInternalHistoryDocument($f);
+    $root = realpath(sys_get_temp_dir()).'/generated-cleanup-fixture-'.bin2hex(random_bytes(12));
+    (new Filesystem)->makeDirectory($root.'/storage/framework', 0700, true);
+    $GLOBALS['durable_document_dirs'][] = $root;
+    $previousStorage = app()->storagePath();
+    app()->useStoragePath($root.'/storage');
+    $scratch = $root.'/storage/framework/encrypted-imports';
+    $swapped = false;
+    $foreign = null;
+    $retainedCipher = null;
+    Event::listen(TransactionCommitted::class, function () use (&$swapped, &$foreign, &$retainedCipher, $scratch): void {
+        if ($swapped || Document::count() !== 1 || DocumentTransfer::where('state', 'committed')->count() !== 1) {
+            return;
+        }
+        $paths = glob($scratch.'/*.enc');
+        expect($paths)->toHaveCount(1);
+        $foreign = $paths[0];
+        $retainedCipher = $foreign.'.retained-cipher';
+        expect(rename($foreign, $retainedCipher))->toBeTrue();
+        // A different inode now occupies the old path. The helper must never delete or adopt it.
+        expect(file_put_contents($foreign, 'Fictional unrelated replacement.'))->toBe(32);
+        chmod($foreign, 0600);
+        $swapped = true;
+    });
+    try {
+        $failure = null;
+        try {
+            $import();
+        } catch (HttpException $error) {
+            $failure = $error;
+        }
+        expect($swapped)->toBeTrue()->and($failure)->toBeInstanceOf(HttpException::class)
+            ->and($failure->getStatusCode())->toBe(503)->and($failure->getMessage())->toBe('Encrypted import intake cleanup requires review.');
+        $document = Document::sole();
+        $transfer = DocumentTransfer::sole();
+        $receipt = Operation::where('batch_id', $f['batch']['id'])->where('request_key', $f['key'])->sole();
+        $retainedBytes = Storage::disk('local')->get($document->private_path);
+        $receiptFingerprint = $receipt->result_fingerprint;
+        expect($transfer->state)->toBe('committed')->and($transfer->document_id)->toBe($document->id)
+            ->and($receipt->state)->toBe('verified')->and($receipt->result_target_id)->toBe((string) $document->id)
+            ->and(hash('sha256', $retainedBytes))->toBe($document->sha256)
+            ->and(file_get_contents($foreign))->toBe('Fictional unrelated replacement.')
+            ->and(file_get_contents($retainedCipher))->not->toContain($retainedBytes);
+        $cipherHash = hash_file('sha256', $retainedCipher);
+        // An explicit same-key replay must verify the original native journal, not accept scratch.
+        $replay = $import();
+        expect($replay['receipt']['state'])->toBe('verified')->and($replay['document_id'])->toBe($document->id)
+            ->and($replay['transfer_id'])->toBe($transfer->id)->and(Document::count())->toBe(1)->and(DocumentTransfer::count())->toBe(1)
+            ->and(Operation::where('batch_id', $f['batch']['id'])->where('request_key', $f['key'])->count())->toBe(1)
+            ->and($receipt->fresh()->result_fingerprint)->toBe($receiptFingerprint)
+            ->and(Storage::disk('local')->get($document->private_path))->toBe($retainedBytes)
+            ->and(hash_file('sha256', $retainedCipher))->toBe($cipherHash)
+            ->and(file_get_contents($foreign))->toBe('Fictional unrelated replacement.')
+            ->and(glob($scratch.'/*'))->toHaveCount(2);
+    } finally {
+        app()->useStoragePath($previousStorage);
+    }
+})->with(['generated-reference' => 'reference', 'internal-history' => 'history']);

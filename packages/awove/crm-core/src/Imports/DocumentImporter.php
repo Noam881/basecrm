@@ -88,16 +88,12 @@ class DocumentImporter
 
     private function importGenerated($actor, string $boundary, string $batchId, int $identityMappingId, string $requestKey, DocumentSource $source, string $filename, #[\SensitiveParameter] string $bytes): array
     {
-        $stream = tmpfile();
-        abort_unless(is_resource($stream), 503, 'A private reference could not be prepared.');
+        $intake = EncryptedIntake::fromBytes($bytes, $filename);
         try {
-            $path = stream_get_meta_data($stream)['uri'];
-            abort_unless(chmod($path, 0600) && fwrite($stream, $bytes) === strlen($bytes) && fflush($stream), 503, 'A private reference could not be prepared.');
-
             return $this->importFile($actor, $boundary, $batchId, $identityMappingId, $requestKey, $source->data,
-                new UploadedFile($path, $filename, null, null, true));
+                $intake->file());
         } finally {
-            fclose($stream);
+            abort_unless($intake->close(), 503, 'Encrypted import intake cleanup requires review.');
         }
     }
 
