@@ -261,6 +261,11 @@ export function createActivityImportController(deps: Dependencies) {
                 }
             } while (continuous);
             if (windowValid(generation, window) && started === operation) {
+                if (state.progress?.pending === 0 && key === null) {
+                    state.message = state.progress.blocked
+                        ? "Some source events need operator review. Their originals were not imported."
+                        : "All approved source events have been retained.";
+                }
                 state.message ||=
                     deps.remaining() <= 45
                         ? "Not enough time remains in this Vault unlock to start another request."

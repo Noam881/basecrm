@@ -217,6 +217,10 @@ test("protected activity import stays serial within its original grant and prese
             await f.controller.run();
             assert.equal(f.calls[0], f.calls[1]);
             assert.equal(f.view.retained_request, false);
+            assert.equal(
+                f.view.message,
+                "All approved source events have been retained.",
+            );
             await f.controller.run();
             assert.equal(f.calls.length, 2);
         },
