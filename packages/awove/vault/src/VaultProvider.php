@@ -4,6 +4,8 @@ namespace Awove\Vault;
 
 use Awove\Core\Modules;
 use Awove\Vault\Http\NoStore;
+use Awove\Vault\Imports\Board\Registration;
+use Awove\Vault\Imports\Board\Sources;
 use Awove\Vault\Imports\MondayActivityCatalog;
 use Awove\Vault\Imports\MondayActivityCustody;
 use Awove\Vault\Imports\MondayActivityRegistration;
@@ -28,6 +30,7 @@ class VaultProvider extends ServiceProvider
     public function register(): void
     {
         $this->mergeConfigFrom(__DIR__.'/../config/vault.php', 'vault');
+        $this->app->singleton(Sources::class);
         $this->app->singleton(SourceEventSources::class);
         $this->app->singleton(SourceEventReviews::class);
         $this->app->singleton(MondayActivityCatalog::class);
@@ -38,6 +41,7 @@ class VaultProvider extends ServiceProvider
     {
         $this->app->make(Modules::class)->register(new VaultModule);
         MondayActivityRegistration::register();
+        Registration::register();
         $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
         TrimStrings::skipWhen(fn (Request $request) => $request->is('vault', 'vault/*'));
         ConvertEmptyStringsToNull::skipWhen(fn (Request $request) => $request->is('vault', 'vault/*'));

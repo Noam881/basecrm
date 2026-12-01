@@ -8,6 +8,7 @@ use Awove\Core\Installation;
 use Awove\Core\Models\Company;
 use Awove\Core\Models\Contact;
 use Awove\Core\Modules;
+use Awove\Vault\Imports\Board\Notes as BoardNotes;
 use Awove\Vault\Imports\SourceEvents;
 use Awove\Vault\Models\Item;
 use Illuminate\Database\Eloquent\Builder;
@@ -94,7 +95,7 @@ final class Access
     /** Retained originals have a dedicated Request/ImportWindow reader and cannot enter ordinary CRUD. */
     private static function sourceActivityTargets(): Builder
     {
-        return Mapping::where('target_type', SourceEvents::TARGET_TYPE)->whereNotNull('target_id')->select('target_id');
+        return Mapping::whereIn('target_type', [SourceEvents::TARGET_TYPE, BoardNotes::TARGET_TYPE])->whereNotNull('target_id')->select('target_id');
     }
 
     public static function authorize($user, string $action, ?Item $item = null, Contact|Company|null $parent = null): void

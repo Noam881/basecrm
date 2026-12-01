@@ -3,9 +3,11 @@
 namespace Awove\Vault;
 
 use Awove\Core\Installation;
+use Awove\Vault\Imports\Board\Assets as BoardAssets;
 use Awove\Vault\Imports\MondayFiles;
 use Awove\Vault\Imports\TransferStorage;
 use Awove\Vault\Models\Attachment;
+use Awove\Vault\Models\BoardAssetTransfer;
 use Awove\Vault\Models\ImportFileTransfer;
 use Awove\Vault\Models\Item;
 use Illuminate\Http\Request;
@@ -124,19 +126,37 @@ final class Files
         return $this->persist($request, $item, $plain, $this->information($source['original_name'], $plain), $transfer->private_path, $transfer, $source);
     }
 
+    /** @internal A genuine Board transfer; never an Item/file-column stand-in or caller path. */
+    public function uploadBoardReserved(Request $request, BoardAssetTransfer $transfer, #[\SensitiveParameter] string $plain, #[\SensitiveParameter] array $source): Item
+    {
+        abort_unless(DB::transactionLevel() > 0, 409);
+        $transfer = app(BoardAssets::class)->writable($request, $transfer, $plain, $source);
+        $item = app(Records::class)->find($transfer->item_id);
+        app(Records::class)->version($item, $transfer->item_version);
+
+        return $this->persist($request, $item, $plain, $this->information($source['original_name'], $plain), $transfer->private_path, $transfer, $source);
+    }
+
     /** @internal Actual authenticated readback; plaintext never enters an HTTP metadata response. */
-    public function inspectStored(Request $request, Attachment $file): array
+    public function inspectStored(Request $request, Attachment $file, ?BoardAssetTransfer $boardTransfer = null): array
     {
         $user = Access::actor($request->user());
         app(Unlocks::class)->requireUnlocked($request);
         $item = app(Records::class)->find($file->item_id);
-        Access::authorize($user, 'files.download', $item);
+        $authorize = function () use ($request, $user, $file, $boardTransfer, $item): void {
+            if ($boardTransfer !== null) {
+                app(BoardAssets::class)->readable($request, $boardTransfer, $file);
+            } else {
+                Access::authorize($user, 'files.download', app(Records::class)->find($item->id));
+            }
+        };
+        $authorize();
         abort_unless($file->installation_id === Installation::manifest()['id'] && $file->deleted_at === null, 409);
         $metadata = json_decode(app(Cipher::class)->decrypt($file->encrypted_name, $file->name_key_version, $this->context($file, 'name')), true, 16, JSON_THROW_ON_ERROR);
         $plain = app(Cipher::class)->decrypt(Storage::disk('local')->get($file->private_path), $file->content_key_version, $this->context($file, 'content'));
         try {
             abort_unless(strlen($plain) === $file->size_bytes && is_array($metadata), 503);
-            Access::authorize($user, 'files.download', app(Records::class)->find($item->id));
+            $authorize();
             app(Unlocks::class)->requireUnlocked($request);
 
             return ['metadata' => $metadata, 'plaintext' => $plain];
@@ -146,10 +166,14 @@ final class Files
         }
     }
 
-    private function persist(Request $request, Item $item, #[\SensitiveParameter] string $plain, array $info, string $path, ?ImportFileTransfer $transfer = null, ?array $source = null): Item
+    private function persist(Request $request, Item $item, #[\SensitiveParameter] string $plain, array $info, string $path, ImportFileTransfer|BoardAssetTransfer|null $transfer = null, ?array $source = null): Item
     {
         $user = Access::actor($request->user());
-        Access::authorize($user, 'files.upload', $item);
+        if ($transfer instanceof BoardAssetTransfer) {
+            app(BoardAssets::class)->writable($request, $transfer, $plain, $source);
+        } else {
+            Access::authorize($user, 'files.upload', $item);
+        }
         app(Unlocks::class)->requireUnlocked($request);
         $fileId = $transfer === null ? (string) Str::uuid() : $transfer->file_id;
         $file = new Attachment(['id' => $fileId, 'item_id' => $item->id, 'installation_id' => Installation::manifest()['id']]);
@@ -158,9 +182,17 @@ final class Files
         $metadata = ['name' => $info['name'], 'mime' => $info['mime'], ...$source === null ? [] : ['source' => $source]];
         $name = $cipher->encrypt(json_encode($metadata, JSON_THROW_ON_ERROR), $this->context($file, 'name'));
         app(Unlocks::class)->requireUnlocked($request);
-        Access::authorize($user, 'files.upload', $item->fresh());
+        if ($transfer instanceof BoardAssetTransfer) {
+            app(BoardAssets::class)->writable($request, $transfer, $plain, $source);
+        } else {
+            Access::authorize($user, 'files.upload', $item->fresh());
+        }
         if ($transfer !== null) {
-            app(MondayFiles::class)->writable($request, $transfer, $plain, $source);
+            if ($transfer instanceof BoardAssetTransfer) {
+                app(BoardAssets::class)->writable($request, $transfer, $plain, $source);
+            } else {
+                app(MondayFiles::class)->writable($request, $transfer, $plain, $source);
+            }
             app(TransferStorage::class)->write($transfer, $content['ciphertext']);
         } else {
             abort_unless(Storage::disk('local')->put($path, $content['ciphertext'], ['visibility' => 'private']), 503);
@@ -176,7 +208,11 @@ final class Files
         $item->update(['version' => $item->version + 1, 'updated_by' => $user->id]);
         AuditLog::record($user, 'file.uploaded', $item->id);
         app(Unlocks::class)->requireUnlocked($request);
-        Access::authorize($user, 'files.upload', $item->fresh());
+        if ($transfer instanceof BoardAssetTransfer) {
+            app(BoardAssets::class)->afterPersist($request, $transfer);
+        } else {
+            Access::authorize($user, 'files.upload', $item->fresh());
+        }
 
         return $item;
     }
