@@ -312,3 +312,27 @@ it('rejects wrong-variant external input before legacy parsing without disclosin
     }
     expect($f['transport']->calls)->toBe(0)->and(Document::count())->toBe(1);
 })->with([false, true]);
+
+it('rechecks an inaccessible associated Company on a readonly owned Contact before delayed bytes', function () {
+    $f = coreExternalFixture();
+    $result = importCoreExternal($f);
+    $document = Document::findOrFail($result['document_id']);
+    $response = app(Documents::class)->download($f['user'], 'contacts', $f['identity']->id, $document);
+    $other = User::factory()->create(['name' => 'Tamar Shalev', 'active' => true]);
+    $company = app(Identities::class)->create($f['user'], 'companies', ['name' => 'Rimon Office']);
+    DB::table('crm_companies')->where('id', $company->id)->update(['created_by' => $other->id]);
+    DB::table('crm_contacts')->where('id', $f['identity']->id)->update(['company_id' => $company->id]);
+    $f['user']->revokePermissionTo(['identities.manage', 'identities.view.all']);
+    expect(Gate::forUser($f['user']->fresh())->allows('view', $f['identity']->fresh()))->toBeTrue()
+        ->and(Gate::forUser($f['user']->fresh())->allows('view', $company->fresh()))->toBeFalse();
+    $error = null;
+    ob_start();
+    try {
+        $response->sendContent();
+    } catch (Throwable $caught) {
+        $error = $caught;
+    } finally {
+        $bytes = ob_get_clean();
+    }
+    expect($error)->not->toBeNull()->and($bytes)->toBe('')->and($f['transport']->calls)->toBe(1);
+});

@@ -584,13 +584,32 @@ class DocumentImporter
             $freshIdentity = $identity->fresh();
             abort_unless($freshIdentity !== null, 409, 'External document identity changed.');
             Gate::forUser($freshUser)->authorize($write ? 'update' : 'view', $freshIdentity);
+            $related = [];
+            $includeContact = static function (Contact $contact) use (&$related): void {
+                $related['contact:'.$contact->id] = $contact;
+                if ($contact->company_id !== null) {
+                    $related['company:'.$contact->company_id] = Company::findOrFail($contact->company_id);
+                }
+            };
+            if ($freshIdentity instanceof Contact) {
+                $includeContact($freshIdentity);
+            }
             abort_unless($item->entity_type === 'item' && $item->entity_id === $data['item_id'] && $item->board_id === $data['board_id'], 409, 'External document Source parent changed.');
             if ($item->target_type === 'core.lead') {
                 $lead = Lead::findOrFail($this->targetId($item));
                 Gate::forUser($freshUser)->authorize($write ? 'update' : 'view', $lead);
                 abort_unless($freshIdentity instanceof Contact ? $lead->contact_id === $freshIdentity->id : $lead->company_id === $freshIdentity->id, 409, 'External document profile association changed.');
+                if ($lead->contact_id !== null) {
+                    $includeContact(Contact::findOrFail($lead->contact_id));
+                }
+                if ($lead->company_id !== null) {
+                    $related['company:'.$lead->company_id] = Company::findOrFail($lead->company_id);
+                }
             } else {
                 abort_unless($item->target_type === ($freshIdentity instanceof Contact ? 'core.contact' : 'core.company') && $item->target_id === (string) $freshIdentity->id, 409, 'External document profile changed.');
+            }
+            foreach ($related as $associated) {
+                Gate::forUser($freshUser)->authorize('view', $associated);
             }
             foreach ($maps as $map) {
                 $fresh = $map->fresh();
