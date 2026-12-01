@@ -3,6 +3,7 @@ import { t } from "@/lib/i18n";
 import { Head } from "@inertiajs/vue3";
 import VaultWorkbench from "../../components/VaultWorkbench.vue";
 import VaultMondayImport from "../../components/VaultMondayImport.vue";
+import VaultSourceHistory from "../../components/VaultSourceHistory.vue";
 import VaultMondayWorkdocs from "../../components/VaultMondayWorkdocs.vue";
 import { ref } from "vue";
 import type { InitialData } from "../../types";
@@ -20,6 +21,7 @@ const workbench = ref<{ refreshMetadata: () => Promise<void> } | null>(null);
             @imported="workbench?.refreshMetadata()"
         />
         <VaultWorkbench ref="workbench" :initial="props" />
+        <VaultSourceHistory v-if="props.source_history" />
         <VaultMondayWorkdocs
             v-if="props.monday_workdocs"
             @imported="workbench?.refreshMetadata()"

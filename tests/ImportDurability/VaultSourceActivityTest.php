@@ -15,7 +15,10 @@ use Awove\Core\Services\Identities;
 use Awove\Core\Services\Leads;
 use Awove\Vault\Access;
 use Awove\Vault\Enrollment;
+use Awove\Vault\Http\SourceEventReviewController;
 use Awove\Vault\Imports\SourceEventPolicy;
+use Awove\Vault\Imports\SourceEventReviewResolver;
+use Awove\Vault\Imports\SourceEventReviews;
 use Awove\Vault\Imports\SourceEvents;
 use Awove\Vault\Imports\SourceEventSources;
 use Awove\Vault\Models\Item;
@@ -25,6 +28,7 @@ use Awove\Vault\Records;
 use Awove\Vault\Riddle;
 use Awove\Vault\Rotation;
 use Awove\Vault\Unlocks;
+use Carbon\CarbonImmutable;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Events\TransactionCommitted;
 use Illuminate\Foundation\Testing\RefreshDatabaseState;
@@ -32,6 +36,7 @@ use Illuminate\Http\Request;
 use Illuminate\Routing\Exceptions\StreamedResponseException;
 use Illuminate\Session\ArraySessionHandler;
 use Illuminate\Session\Store;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Gate;
@@ -40,7 +45,9 @@ use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
+use Spatie\Permission\Models\Permission;
 use Spatie\Permission\Models\Role;
+use Spatie\Permission\PermissionRegistrar;
 use Symfony\Component\HttpFoundation\InputBag;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 use Tests\TestCase;
@@ -111,12 +118,17 @@ function vsaFixture(bool $register = true): array
     {
         public ?Closure $afterOriginal = null;
 
+        public ?Closure $afterAuthorization = null;
+
         public function __construct(private int $identityId, private int $boardId, private int $companyId) {}
 
         public function authorize($actor, Batch $batch, Mapping $identity, Mapping $board, array $context): void
         {
             abort_unless($batch->source_account === '8800' && $identity->id === $this->identityId && $board->id === $this->boardId && $board->board_id === '2200'
                 && $board->target_id === (string) $this->companyId && $identity->target_id === (string) $this->companyId && $context['role'] === 'vault-review', 403);
+            if ($this->afterAuthorization !== null) {
+                ($this->afterAuthorization)();
+            }
         }
 
         public function authorizeOriginal($actor, Batch $batch, Mapping $identity, Mapping $board, array $context, SourceActivityOriginals $originals): void
@@ -354,6 +366,257 @@ it('emits zero export bytes when canonical custody becomes conflicted during the
     expect($output)->toBe('')->and($error)->toBeInstanceOf(StreamedResponseException::class)
         ->and($error->getInnerException()->getStatusCode())->toBe(409)
         ->and(Item::count())->toBe(1)->and(Operation::where('result_target_type', SourceEvents::TARGET_TYPE)->sole()->state)->toBe('verified');
+});
+
+function vsaReviews(array $f): SourceEventReviewResolver
+{
+    $resolver = new class($f) implements SourceEventReviewResolver
+    {
+        public bool $enabled = true;
+
+        public array $context;
+
+        public function __construct(private array $f)
+        {
+            $this->context = $f['context'];
+        }
+
+        public function resolve(Batch $origin, Mapping $canonical, Operation $accepted): ?array
+        {
+            abort_unless($origin->id === $this->f['batch']['id'] && $canonical->entity_id === $this->f['context']['metadata']['id']
+                && $accepted->mapping_id === $canonical->id && $accepted->state === 'verified', 403);
+
+            return $this->enabled ? ['identity_mapping_id' => $this->f['identity_map'], 'board_mapping_id' => $this->f['board_map'], 'context' => $this->context] : null;
+        }
+    };
+    app(SourceEventReviews::class)->register('fixture-vault-event', $resolver);
+
+    return $resolver;
+}
+
+function vsaReviewId(): int
+{
+    return (int) Mapping::where('entity_type', 'activity-event')->sole()->id;
+}
+
+function vsaReviewBytes($response): array
+{
+    $error = null;
+    ob_start();
+    try {
+        ($response->getCallback())();
+    } catch (StreamedResponseException $caught) {
+        $error = $caught;
+    } finally {
+        $output = ob_get_clean();
+    }
+
+    $inner = $error?->getInnerException();
+
+    return [$output, $inner instanceof AuthorizationException ? 403 : $inner?->getStatusCode()];
+}
+
+it('review defaults deny even a retained original until a server metadata resolver is registered', function () {
+    $f = vsaFixture();
+    vsaRetain($f);
+    $reviews = app(SourceEventReviews::class);
+    $before = [Item::count(), Mapping::count(), Operation::count(), Activity::count(), Lead::count()];
+    expect($reviews->listing($f['request']))->toBe(['items' => [], 'next_cursor' => null]);
+    expect(fn () => $reviews->entry($f['request'], vsaReviewId()))->toThrow(HttpException::class);
+    expect([Item::count(), Mapping::count(), Operation::count(), Activity::count(), Lead::count()])->toBe($before);
+});
+
+it('review lists only authorized metadata without decrypting and reveals exact originals only on explicit reads', function () {
+    $f = vsaFixture();
+    $retained = vsaRetain($f);
+    vsaReviews($f);
+    $reviews = app(SourceEventReviews::class);
+    $before = [Item::count(), Operation::count(), Activity::count(), Lead::count(), UnlockGrant::sole()->getAttributes()];
+    $page = $reviews->listing($f['request']);
+    expect($page['items'])->toHaveCount(1)->and($page['items'][0]['event_id'])->toBe('event-fixture')
+        ->and($page['items'][0]['original_time'])->toBe($f['payload']['metadata']['created_at'])
+        ->and(json_encode($page))->not->toContain('FICTIONAL-SECRET-EVENT', 'data', 'context', $retained['item_id']);
+    expect($reviews->entry($f['request'], vsaReviewId())['originals'])->toBe($f['payload']);
+    [$bytes, $error] = vsaReviewBytes($reviews->export($f['request'], vsaReviewId()));
+    expect($error)->toBeNull()->and(json_decode($bytes, true)['originals']['data'])->toBe($f['payload']['data'])
+        ->and(json_decode($bytes, true)['originals']['metadata'])->toEqual($f['payload']['metadata']);
+    $cipher = Item::findOrFail($retained['item_id'])->encrypted_payload;
+    DB::table('vault_items')->where('id', $retained['item_id'])->update(['encrypted_payload' => 'fictional-corruption']);
+    expect($reviews->listing($f['request']))->toBe($page);
+    expect(fn () => $reviews->entry($f['request'], vsaReviewId()))->toThrow(HttpException::class);
+    DB::table('vault_items')->where('id', $retained['item_id'])->update(['encrypted_payload' => $cipher]);
+    expect([Item::count(), Operation::count(), Activity::count(), Lead::count(), UnlockGrant::sole()->getAttributes()])->toBe($before)
+        ->and(Access::items($f['user'])->count())->toBe(0);
+});
+
+it('review refuses source context supplied by a caller and never enables a write route', function () {
+    $f = vsaFixture();
+    vsaRetain($f);
+    vsaReviews($f);
+    $request = clone $f['request'];
+    $request->headers->set('Content-Type', 'application/json');
+    $request->setJson(new InputBag(['context' => $f['context'], 'identity_mapping_id' => $f['identity_map']]));
+    expect(fn () => app(SourceEventReviewController::class)->entry($request, app(SourceEventReviews::class), vsaReviewId()))->toThrow(HttpException::class);
+    $unauthorized = $this->getJson('/vault/api/source-history')->assertUnauthorized();
+    expect($unauthorized->headers->get('Cache-Control'))->toContain('no-store', 'private');
+    $this->actingAs($f['user'])->getJson('/vault/api/source-history')->assertStatus(423);
+    $this->postJson('/vault/api/source-history', [])->assertStatus(405);
+    expect(Item::count())->toBe(1)->and(Operation::where('result_target_type', SourceEvents::TARGET_TYPE)->count())->toBe(1);
+});
+
+it('review refuses a server resolver that substitutes the event or account-board context', function () {
+    $f = vsaFixture();
+    vsaRetain($f);
+    $resolver = vsaReviews($f);
+    $resolver->context['metadata']['id'] = 'another-event';
+    expect(fn () => app(SourceEventReviews::class)->entry($f['request'], vsaReviewId()))->toThrow(HttpException::class);
+    $resolver->context = $f['context'];
+    $resolver->context['evidence']['provider_matches'][0]['board_id'] = 'another-board';
+    expect(fn () => app(SourceEventReviews::class)->entry($f['request'], vsaReviewId()))->toThrow(HttpException::class);
+    expect(Item::count())->toBe(1);
+});
+
+it('review hides inaccessible reference metadata and refuses its original before decrypting', function () {
+    $f = vsaFixture();
+    vsaRetain($f);
+    vsaReviews($f);
+    $response = app(SourceEventReviews::class)->export($f['request'], vsaReviewId());
+    Gate::before(fn ($user, $ability, $arguments) => $ability === 'view' && ($arguments[0] ?? null) instanceof Lead ? false : null);
+    expect(app(SourceEventReviews::class)->listing($f['request'])['items'])->toBe([]);
+    expect(fn () => app(SourceEventReviews::class)->entry($f['request'], vsaReviewId()))->toThrow(AuthorizationException::class);
+    expect(vsaReviewBytes($response))->toBe(['', 403]);
+});
+
+it('review export re-resolves server approval inside the delayed stream and emits zero revoked bytes', function () {
+    $f = vsaFixture();
+    vsaRetain($f);
+    $resolver = vsaReviews($f);
+    $response = app(SourceEventReviews::class)->export($f['request'], vsaReviewId());
+    $resolver->enabled = false;
+    expect(vsaReviewBytes($response))->toBe(['', 404]);
+    expect(Item::count())->toBe(1)->and(Access::items($f['user'])->count())->toBe(0);
+});
+
+it('review export retains the exact fixed deadline and emits no bytes at expiry', function () {
+    $f = vsaFixture();
+    vsaRetain($f);
+    vsaReviews($f);
+    $grant = UnlockGrant::sole()->getAttributes();
+    $response = app(SourceEventReviews::class)->export($f['request'], vsaReviewId());
+    $this->travelTo(UnlockGrant::sole()->expires_at);
+    expect(vsaReviewBytes($response))->toBe(['', 423]);
+    expect(UnlockGrant::count())->toBe(0)->and(Item::count())->toBe(1)
+        ->and(CarbonImmutable::parse($grant['issued_at'])->diffInSeconds(CarbonImmutable::parse($grant['expires_at'])))->toEqual(300);
+});
+
+it('review export rechecks resolver and canonical custody after original policy authorization', function () {
+    $f = vsaFixture();
+    vsaRetain($f);
+    $resolver = vsaReviews($f);
+    $response = app(SourceEventReviews::class)->export($f['request'], vsaReviewId());
+    $f['policy']->afterOriginal = function () use ($resolver) {
+        $resolver->enabled = false;
+    };
+    expect(vsaReviewBytes($response))->toBe(['', 404]);
+    $resolver->enabled = true;
+    $f['policy']->afterOriginal = null;
+    $response = app(SourceEventReviews::class)->export($f['request'], vsaReviewId());
+    Mapping::whereKey(vsaReviewId())->update(['state' => 'conflict']);
+    expect(vsaReviewBytes($response))->toBe(['', 404]);
+    expect(Item::count())->toBe(1)->and(Access::items($f['user'])->count())->toBe(0);
+});
+
+it('review withholds metadata when a reference Gate is revoked during source policy authorization', function () {
+    $f = vsaFixture();
+    vsaRetain($f);
+    vsaReviews($f);
+    $denyReference = false;
+    Gate::before(function ($user, $ability, $arguments) use (&$denyReference) {
+        return $denyReference && $ability === 'view' && ($arguments[0] ?? null) instanceof Lead ? false : null;
+    });
+    expect(app(SourceEventReviews::class)->listing($f['request'])['items'])->toHaveCount(1);
+    $f['policy']->afterAuthorization = function () use (&$denyReference) {
+        $denyReference = true;
+    };
+    $before = [Item::count(), Operation::count(), Activity::count(), Lead::count(), UnlockGrant::sole()->getAttributes()];
+    expect(app(SourceEventReviews::class)->listing($f['request'])['items'])->toBe([]);
+    expect([Item::count(), Operation::count(), Activity::count(), Lead::count(), UnlockGrant::sole()->getAttributes()])->toBe($before);
+});
+
+it('review refreshes cached user permissions before returning metadata after a policy-time revocation', function () {
+    $f = vsaFixture();
+    vsaRetain($f);
+    vsaReviews($f);
+    $before = [Item::count(), Operation::count(), Activity::count(), Lead::count(), UnlockGrant::sole()->getAttributes()];
+    $f['policy']->afterAuthorization = function () use ($f) {
+        $permissions = Permission::whereIn('name', ['leads.view.all', 'leads.view.own'])->pluck('id');
+        // Simulate a concurrent database ACL change without firing the grant-revocation listener.
+        DB::table('model_has_permissions')->where('model_type', $f['user']->getMorphClass())->where('model_id', $f['user']->id)->whereIn('permission_id', $permissions)->delete();
+        DB::table('role_has_permissions')->whereIn('role_id', $f['user']->roles->pluck('id'))->whereIn('permission_id', $permissions)->delete();
+        app(PermissionRegistrar::class)->forgetCachedPermissions();
+    };
+    expect(app(SourceEventReviews::class)->listing($f['request'])['items'])->toBe([]);
+    expect([Item::count(), Operation::count(), Activity::count(), Lead::count(), UnlockGrant::sole()->getAttributes()])->toBe($before);
+    expect($f['user']->fresh()->can('vault.read'))->toBeTrue()->and($f['user']->fresh()->can('leads.view.all'))->toBeFalse();
+});
+
+it('review paginates twenty-six denied candidates without exposing their mapping positions or granting access', function () {
+    $f = vsaFixture();
+    for ($index = 0; $index < 26; $index++) {
+        $candidate = $f;
+        $candidate['key'] = (string) Str::uuid();
+        $candidate['context']['metadata']['id'] = 'denied-event-'.$index;
+        $candidate['payload']['metadata']['id'] = 'denied-event-'.$index;
+        vsaRetain($candidate);
+    }
+    $resolver = new class implements SourceEventReviewResolver
+    {
+        public int $calls = 0;
+
+        public function resolve(Batch $origin, Mapping $canonical, Operation $accepted): ?array
+        {
+            $this->calls++;
+
+            return null;
+        }
+    };
+    $reviews = app(SourceEventReviews::class);
+    $reviews->register('fixture-vault-event', $resolver);
+    $counts = [Item::count(), Mapping::count(), Operation::count(), Activity::count(), Lead::count(), UnlockGrant::sole()->getAttributes()];
+    $page = $reviews->listing($f['request']);
+    expect(array_keys($page))->toBe(['items', 'next_cursor'])->and($page['items'])->toBe([])
+        ->and($page['next_cursor'])->toBeString()->and(ctype_digit($page['next_cursor']))->toBeFalse()
+        ->and($resolver->calls)->toBe(25)->and(json_encode($page))->not->toContain('denied-event-', 'next_after', 'mapping_id');
+    $position = json_decode(Crypt::decryptString($page['next_cursor']), true, 8, JSON_THROW_ON_ERROR);
+    $ids = Mapping::where('entity_type', 'activity-event')->orderBy('id')->pluck('id');
+    expect($position['after'])->toBe($ids[24])->and($position['boundary'])->toBe($f['boundary']);
+    expect($reviews->listing($f['request'], $page['next_cursor']))->toBe(['items' => [], 'next_cursor' => null])
+        ->and($resolver->calls)->toBe(26);
+    $badTokens = [(string) $ids[24], substr($page['next_cursor'], 0, -4).'AAAA', str_repeat('x', 2049),
+        Crypt::encryptString(json_encode([...$position, 'boundary' => str_repeat('0', 64)])),
+        Crypt::encryptString(json_encode([...$position, 'purpose' => 'another-list']))];
+    foreach ($badTokens as $token) {
+        try {
+            $reviews->listing($f['request'], $token);
+            $status = null;
+        } catch (HttpException $error) {
+            $status = $error->getStatusCode();
+        }
+        expect($status)->toBe(422);
+    }
+    $request = clone $f['request'];
+    $request->query->set('after', (string) $ids[24]);
+    expect(fn () => app(SourceEventReviewController::class)->index($request, $reviews))->toThrow(HttpException::class);
+    expect([Item::count(), Mapping::count(), Operation::count(), Activity::count(), Lead::count(), UnlockGrant::sole()->getAttributes()])->toBe($counts)
+        ->and(Access::items($f['user'])->count())->toBe(0);
+    $this->travelTo(UnlockGrant::sole()->expires_at);
+    try {
+        $reviews->listing($f['request'], $page['next_cursor']);
+        $status = null;
+    } catch (HttpException $error) {
+        $status = $error->getStatusCode();
+    }
+    expect($status)->toBe(423);
 });
 
 it('rechecks a nested Contact company for a Lead-only provider match before releasing Vault bytes', function (bool $revokeCompany) {

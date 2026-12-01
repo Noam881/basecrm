@@ -4,9 +4,13 @@ use Awove\Vault\DataController;
 use Awove\Vault\Http\MondayImportController;
 use Awove\Vault\Http\MondayWorkdocController;
 use Awove\Vault\Http\NoStore;
+use Awove\Vault\Http\SourceEventReviewController;
 use Illuminate\Support\Facades\Route;
 
 Route::middleware(['web', NoStore::class, 'auth', 'verified', 'crm.module:vault'])->prefix('vault/api')->name('vault.')->group(function () {
+    Route::get('source-history', [SourceEventReviewController::class, 'index'])->name('source-history.index');
+    Route::post('source-history/{mapping}/entry', [SourceEventReviewController::class, 'entry'])->whereNumber('mapping')->name('source-history.entry');
+    Route::post('source-history/{mapping}/export', [SourceEventReviewController::class, 'export'])->whereNumber('mapping')->name('source-history.export');
     Route::get('options', [DataController::class, 'options'])->name('options');
     Route::get('items', [DataController::class, 'listing'])->name('items.index');
     Route::get('items/{id}', [DataController::class, 'show'])->whereUuid('id')->name('items.show');

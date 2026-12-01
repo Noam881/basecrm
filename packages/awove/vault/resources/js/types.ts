@@ -75,6 +75,7 @@ export interface InitialData extends Options {
     table: TablePayload;
     monday_import?: boolean;
     monday_workdocs?: boolean;
+    source_history?: boolean;
 }
 export interface AuthStatus {
     auth_mode?: "password_email_totp" | "email_riddle";
