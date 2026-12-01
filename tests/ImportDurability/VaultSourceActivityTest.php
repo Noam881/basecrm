@@ -6,6 +6,7 @@ use Awove\Core\Imports\Batch;
 use Awove\Core\Imports\Ledger;
 use Awove\Core\Imports\Mapping;
 use Awove\Core\Imports\Operation;
+use Awove\Core\Imports\SourceActivityEnvelope;
 use Awove\Core\Imports\SourceActivityOriginals;
 use Awove\Core\Models\Activity;
 use Awove\Core\Models\Company;
@@ -1066,3 +1067,212 @@ it('activity import includes an exact archived board through the approved all-st
     expect($result['state'])->toBe('verified')->and($result['accepted'])->toBe(1)
         ->and($result['blocked'])->toBe(0)->and($f['client']->calls)->toBe(2)->and(Item::count())->toBe(1);
 });
+
+function maiBoardMetadataHash(array $entries): string
+{
+    return hash('sha256', SourceActivityEnvelope::json(array_map(fn ($entry) => $entry['context']['metadata'], $entries)));
+}
+
+function maiWriteCatalog(array $f): void
+{
+    $path = $f['directory'].'/catalog.json';
+    file_put_contents($path, json_encode($f['manifest'], JSON_THROW_ON_ERROR));
+    chmod($path, 0600);
+    config(['vault.monday_activity_catalog_sha256' => hash_file('sha256', $path)]);
+}
+
+function maiWriteBoardPage(array &$f, int $index, array $entries): void
+{
+    $path = $f['directory'].'/'.$f['manifest']['shards'][$index]['file'];
+    file_put_contents($path, json_encode(['version' => 1, 'events' => $entries], JSON_THROW_ON_ERROR));
+    chmod($path, 0600);
+    $f['manifest']['shards'][$index]['sha256'] = hash_file('sha256', $path);
+}
+
+/** Genuine Board metadata has no invented Item/provider membership or customer reference. */
+function maiBoardFixture($test, bool $overlap = false, int $count = 2): array
+{
+    $f = maiFixture($test, $overlap ? 1 : $count);
+    $f['manifest']['version'] = 2;
+    $f['manifest']['shards'][0]['selector_kind'] = 'item';
+    $f['manifest']['shards'][0]['selector_evidence'] = null;
+    $unmatched = $overlap ? [$f['contexts'][0]] : $f['contexts'];
+    foreach ($unmatched as $i => &$entry) {
+        $entry['request_key'] = (string) Str::uuid();
+        $entry['context']['metadata']['id'] = 'fictional-board-event-'.$i;
+        $entry['context']['metadata']['entity'] = $i === 0 ? 'board' : 'pulse';
+        $entry['context']['review_flags'][] = 'board_observed_no_selected_item_match';
+        $entry['context']['evidence'] = ['provider_matches' => [], 'interpreted_references' => []];
+    }
+    unset($entry);
+    $boardEntries = $overlap ? [$f['contexts'][0], ...$unmatched] : $unmatched;
+    $index = $overlap ? 1 : 0;
+    $f['manifest']['shards'][$index] = [...$f['manifest']['shards'][0], 'file' => 'activity-3333333333333333.json', 'item_id' => null,
+        'selector_kind' => 'board', 'selector_evidence' => ['kind' => 'board-census', 'report_sha256' => str_repeat('9', 64), 'metadata_sha256' => maiBoardMetadataHash($boardEntries)],
+        'event_keys' => array_map(fn ($entry) => MondayActivityCatalog::key('2200', $entry['context']['metadata']['id']), $boardEntries),
+        'request_keys' => array_column($boardEntries, 'request_key')];
+    $f['manifest']['total'] = $overlap ? 2 : $count;
+    maiWriteBoardPage($f, $index, $boardEntries);
+    maiWriteCatalog($f);
+    $boardRows = array_map(fn ($entry) => [...$entry['context']['metadata'], 'data' => $f['payload']['data']], $boardEntries);
+    $client = new class($overlap ? $f['rows'] : $boardRows, $overlap ? 'item' : 'board')
+    {
+        public int $calls = 0;
+
+        public ?Closure $during = null;
+
+        public function __construct(public array $rows, public string $selectorKind) {}
+
+        public function query(string $query, array $variables, int $limit): array
+        {
+            $expected = ['boards' => ['2200'], 'from' => '2025-01-01T00:00:00Z', 'to' => '2026-01-01T00:00:00Z', 'page' => 1, 'limit' => 100];
+            expect($query)->toContain('boards(ids:$boards,limit:1,state:all)', 'id event entity user_id created_at account_id data')
+                ->and($limit)->toBe(1048576)->and(config('services.monday.token'))->toBe('fictional-not-a-source-token-123456');
+            if ($this->selectorKind === 'board') {
+                expect($query)->toContain('query BaseCrmVaultBoardActivityPage', 'activity_logs(from:$from,to:$to,page:$page,limit:$limit)')
+                    ->not->toContain('item_ids', '$items')->and($variables)->toBe($expected);
+            } else {
+                expect($query)->toContain('query BaseCrmVaultActivityPage', 'activity_logs(item_ids:$items,from:$from,to:$to,page:$page,limit:$limit)')
+                    ->and($variables)->toBe(['boards' => ['2200'], 'items' => ['2001'], ...array_diff_key($expected, ['boards' => true])]);
+            }
+            $this->calls++;
+            if ($this->during !== null) {
+                ($this->during)($this);
+            }
+
+            return ['ok' => true, 'data' => ['me' => ['account' => ['id' => '8800']], 'version' => ['value' => '2026-10'],
+                'boards' => [['id' => '2200', 'activity_logs' => $this->rows]]]];
+        }
+    };
+    app()->instance(ReadOnlyClient::class, $client);
+
+    return [...$f, 'client' => $client, 'board_entries' => $boardEntries, 'board_rows' => $boardRows, 'unmatched_entries' => $unmatched];
+}
+
+it('activity Board selector retains genuine empty-match originals without a fake Item or client association', function () {
+    $f = maiBoardFixture($this);
+    $before = [Lead::count(), Contact::count(), Company::count(), Activity::count(), UnlockGrant::sole()->getAttributes()];
+    $key = (string) Str::uuid();
+    $result = app(MondayActivityImport::class)->next(maiRequest($f, $key));
+    expect($result)->toMatchArray(['state' => 'verified', 'total' => 2, 'accepted' => 2, 'blocked' => 0, 'pending' => 0, 'accepted_in_request' => 2])
+        ->and($f['client']->calls)->toBe(2)->and(Item::count())->toBe(2)->and(Access::items($f['user'])->count())->toBe(0);
+    foreach ($f['unmatched_entries'] as $entry) {
+        $read = app(SourceEvents::class)->entry($f['request'], $f['boundary'], $f['batch']['id'], $f['identity_map'], $f['board_map'], $entry['context']);
+        expect($read['context'])->toBe($entry['context'])->and($read['originals'])->toBe(['metadata' => $entry['context']['metadata'], 'data' => $f['payload']['data']])
+            ->and($read['context']['evidence'])->toBe(['provider_matches' => [], 'interpreted_references' => []]);
+    }
+    foreach (Item::all() as $item) {
+        expect($item->contact_id)->toBeNull()->and($item->company_id)->toBe($f['company']->id)->and($item->level)->toBe(1)
+            ->and($item->encrypted_payload)->not->toContain('FICTIONAL-SECRET-EVENT', '12345678901234567890');
+    }
+    expect(app(MondayActivityImport::class)->next(maiRequest($f, $key)))->toMatchArray(['replayed' => true, 'accepted' => 2]);
+    expect($f['client']->calls)->toBe(2)->and(Mapping::where('entity_type', 'activity-event')->count())->toBe(2)
+        ->and(Operation::where('result_target_type', SourceEvents::TARGET_TYPE)->count())->toBe(2)
+        ->and([Lead::count(), Contact::count(), Company::count(), Activity::count(), UnlockGrant::sole()->getAttributes()])->toBe($before);
+    expect(app(SourceEventReviews::class)->listing($f['request'])['items'])->toHaveCount(2);
+});
+
+it('activity Board selector reuses the exact item-matched original and retains only its new unmatched event', function () {
+    $f = maiBoardFixture($this, true);
+    $import = app(MondayActivityImport::class);
+    expect($import->next(maiRequest($f, (string) Str::uuid())))->toMatchArray(['accepted' => 1, 'pending' => 1]);
+    $mapping = Mapping::where('entity_type', 'activity-event')->sole();
+    $receipt = Operation::where('result_target_type', SourceEvents::TARGET_TYPE)->sole();
+    $original = Item::findOrFail($mapping->target_id);
+    $before = [$mapping->getAttributes(), $receipt->getAttributes(), $original->encrypted_payload, UnlockGrant::sole()->getAttributes(), Lead::count(), Activity::count()];
+    expect($f['board_entries'][0])->toBe($f['contexts'][0]);
+    $f['client']->selectorKind = 'board';
+    $f['client']->rows = $f['board_rows'];
+    $key = (string) Str::uuid();
+    expect($import->next(maiRequest($f, $key)))->toMatchArray(['state' => 'verified', 'accepted' => 2, 'pending' => 0, 'accepted_in_request' => 2]);
+    expect(Item::count())->toBe(2)->and(Mapping::where('entity_type', 'activity-event')->count())->toBe(2)
+        ->and(Operation::where('result_target_type', SourceEvents::TARGET_TYPE)->count())->toBe(2)->and($f['client']->calls)->toBe(4)
+        ->and([$mapping->fresh()->getAttributes(), $receipt->fresh()->getAttributes(), $original->fresh()->encrypted_payload,
+            UnlockGrant::sole()->getAttributes(), Lead::count(), Activity::count()])->toBe($before);
+    expect($import->next(maiRequest($f, $key)))->toMatchArray(['replayed' => true, 'accepted' => 2]);
+    expect($f['client']->calls)->toBe(4)->and(Item::count())->toBe(2);
+    $shared = app(SourceEvents::class)->entry($f['request'], $f['boundary'], $f['batch']['id'], $f['identity_map'], $f['board_map'], $f['contexts'][0]['context']);
+    expect($shared['context'])->toBe($f['contexts'][0]['context'])->and($shared['originals']['data'])->toBe($f['payload']['data']);
+});
+
+it('activity Board selector rejects stable changed overlap bytes before writing a new unmatched original', function () {
+    $f = maiBoardFixture($this, true);
+    $import = app(MondayActivityImport::class);
+    $import->next(maiRequest($f, (string) Str::uuid()));
+    $receipt = Operation::where('result_target_type', SourceEvents::TARGET_TYPE)->sole();
+    $item = Item::sole();
+    $before = [$receipt->getAttributes(), $item->encrypted_payload, UnlockGrant::sole()->getAttributes()];
+    $f['client']->selectorKind = 'board';
+    $f['client']->rows = $f['board_rows'];
+    // Both Board reads agree with one another; the historical accepted scalar still wins.
+    $f['client']->rows[0]['data'] = 'Fictional changed complete scalar in both Board passes';
+    $result = $import->next(maiRequest($f, (string) Str::uuid()));
+    expect($result)->toMatchArray(['state' => 'review_required', 'accepted' => 1, 'blocked' => 1, 'pending' => 0, 'blocked_reason' => 'source_changed'])
+        ->and(Item::count())->toBe(1)->and($f['client']->calls)->toBe(4)
+        ->and(Mapping::where('entity_type', 'activity-event')->where('entity_id', 'fictional-board-event-0')->exists())->toBeFalse()
+        ->and([$receipt->fresh()->getAttributes(), $item->fresh()->encrypted_payload, UnlockGrant::sole()->getAttributes()])->toBe($before);
+    $read = app(SourceEvents::class)->entry($f['request'], $f['boundary'], $f['batch']['id'], $f['identity_map'], $f['board_map'], $f['contexts'][0]['context']);
+    expect($read['originals']['data'])->toBe($f['payload']['data']);
+});
+
+it('activity Board selector keeps the45second reserve before its unfiltered request', function () {
+    $f = maiBoardFixture($this, count: 1);
+    $this->travelTo(UnlockGrant::sole()->expires_at->subSeconds(45));
+    expect(fn () => app(MondayActivityImport::class)->next(maiRequest($f, (string) Str::uuid())))->toThrow(HttpException::class);
+    expect($f['client']->calls)->toBe(0)->and(Item::count())->toBe(0)->and(Mapping::where('entity_type', 'activity-event')->count())->toBe(0);
+});
+
+it('activity Board selector refuses late Company Gates or original-grant expiry after both source reads', function (string $change) {
+    $f = maiBoardFixture($this, count: 1);
+    $denyCompany = false;
+    Gate::before(function ($user, $ability, $arguments) use (&$denyCompany, $f) {
+        return $denyCompany && $ability === 'view' && ($arguments[0] ?? null) instanceof Company && $arguments[0]->id === $f['company']->id ? false : null;
+    });
+    $expiry = UnlockGrant::sole()->expires_at;
+    $f['client']->during = function ($client) use ($change, $expiry, &$denyCompany) {
+        if ($client->calls === 2) {
+            if ($change === 'company') {
+                $denyCompany = true;
+            } else {
+                $this->travelTo($expiry);
+            }
+        }
+    };
+    expect(fn () => app(MondayActivityImport::class)->next(maiRequest($f, (string) Str::uuid())))
+        ->toThrow($change === 'company' ? AuthorizationException::class : HttpException::class);
+    expect($f['client']->calls)->toBe(2)->and(Item::count())->toBe(0)
+        ->and(Mapping::where('entity_type', 'activity-event')->count())->toBe(0)
+        ->and(Operation::where('result_target_type', SourceEvents::TARGET_TYPE)->count())->toBe(0);
+})->with(['company', 'grant']);
+
+it('activity Board selector refuses forged selector evidence before any source request', function (string $change) {
+    $f = maiBoardFixture($this, count: 1);
+    if ($change === 'kind') {
+        $f['manifest']['shards'][0]['selector_kind'] = 'all-items';
+    } elseif ($change === 'nonnull item') {
+        $f['manifest']['shards'][0]['item_id'] = '2001';
+    } elseif ($change === 'extra evidence') {
+        $f['manifest']['shards'][0]['selector_evidence']['item_id'] = '2001';
+    } elseif ($change === 'metadata digest') {
+        $f['manifest']['shards'][0]['selector_evidence']['metadata_sha256'] = str_repeat('0', 64);
+    } elseif ($change === 'null item selector') {
+        $f['manifest']['shards'][0]['selector_kind'] = 'item';
+        $f['manifest']['shards'][0]['selector_evidence'] = null;
+    } elseif ($change === 'Board ID as item selector') {
+        $f['manifest']['shards'][0]['selector_kind'] = 'item';
+        $f['manifest']['shards'][0]['item_id'] = '2200';
+        $f['manifest']['shards'][0]['selector_evidence'] = null;
+    } elseif ($change === 'missing unmatched flag') {
+        $entries = $f['board_entries'];
+        $entries[0]['context']['review_flags'] = array_values(array_diff($entries[0]['context']['review_flags'], ['board_observed_no_selected_item_match']));
+        maiWriteBoardPage($f, 0, $entries);
+    } else {
+        $f['manifest']['version'] = 1;
+    }
+    maiWriteCatalog($f);
+    $exception = in_array($change, ['extra evidence', 'null item selector', 'v1 extra selector fields'], true) ? ValidationException::class : HttpException::class;
+    expect(fn () => app(MondayActivityImport::class)->next(maiRequest($f, (string) Str::uuid())))->toThrow($exception);
+    expect($f['client']->calls)->toBe(0)->and(Item::count())->toBe(0)
+        ->and(Mapping::where('entity_type', 'activity-event')->count())->toBe(0)
+        ->and(Operation::where('result_target_type', SourceEvents::TARGET_TYPE)->count())->toBe(0);
+})->with(['kind', 'nonnull item', 'extra evidence', 'metadata digest', 'null item selector', 'Board ID as item selector', 'missing unmatched flag', 'v1 extra selector fields']);
