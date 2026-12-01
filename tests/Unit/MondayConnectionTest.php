@@ -36,7 +36,7 @@ class MondayConnectionTest extends TestCase
             $this->assertTrue($options['stream']);
             $this->assertSame(5, $options['connect_timeout']);
             $this->assertSame(20, $options['timeout']);
-            $this->assertSame(2, $options['read_timeout']);
+            $this->assertSame(10, $options['read_timeout']);
 
             return Http::response($this->success(), 200, ['API-Version' => '2026-10']);
         });
