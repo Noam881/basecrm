@@ -67,6 +67,14 @@ class Files
     {
         $source = $row->source()->data;
 
+        if ($row->source()->isExternal()) {
+            return ['id' => $row->id, 'entry_id' => $row->entry_id, 'name' => $row->original_name, 'mime_type' => $row->mime_type,
+                'size_bytes' => $row->size_bytes, 'imported_at' => $row->committed_at->toISOString(),
+                'download_url' => '/finance/history/'.$row->record_id.'/files/'.$row->id.'/download',
+                'source' => ['kind' => 'external-document', 'remote_provider' => $source['remote_provider'], 'author' => ['name' => null],
+                    'created_at' => null, 'created_precision' => null, 'updated_at' => null, 'updated_precision' => null]];
+        }
+
         return ['id' => $row->id, 'entry_id' => $row->entry_id, 'name' => $row->original_name, 'mime_type' => $row->mime_type,
             'size_bytes' => $row->size_bytes, 'imported_at' => $row->committed_at->toISOString(),
             'download_url' => '/finance/history/'.$row->record_id.'/files/'.$row->id.'/download',

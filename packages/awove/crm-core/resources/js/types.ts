@@ -51,9 +51,11 @@ export interface IdentityDocument {
             | "generated-history"
             | "generated-document"
             | "generated-source-activity"
+            | "external-document"
             | "generated-board-discussion"
             | "board-discussion-attachment";
         board_id?: string;
+        remote_provider?: string;
         post_id?: string;
         item_id?: string;
         parent_item_id?: string | null;

@@ -1,0 +1,17 @@
+# Retained external Finance documents
+
+External documents are attachments to an existing verified Finance facts entry. They create no charge, payment, invoice, customer action or new Finance facts. A link reference and retained PDF bytes are separate forms of evidence.
+
+`History\Files\Importer::importExternal($actor, $boundary, $batchId, $requestKey, $source)` accepts a typed source occurrence. It has no caller URL, filename, asset ID, checksum, target ID or successful outcome. The descriptor identifies the real source board/item, existing record and facts-entry mappings, exact facts revision, approved link column and scalar ordinal zero. The optional provider document ID requires explicit source-policy verification; a policy may instead require null.
+
+Two registries deny access by default. `History\Files\Sources::registerExternal($batchProvider, $role, ExternalSourcePolicy $policy)` owns the exact Finance field and document purpose. `ExternalDocumentProviders` separately owns the remote provider and approved transport routes. No provider, host or installation role is enabled by this feature.
+
+The writer checks current Finance and every associated Core identity scope, mapping and receipt metadata, the facts revision and canonical cross-module custody before selecting the protected payload. It then verifies the actual native facts fingerprint and resolves one exact, present `link` fact. Only a strict original typed-link object can produce the short-lived URL capability. That capability remains in RAM; the prior raw reference stays in its existing protected Finance original. Native parent and field proofs, structural occurrence identity and keyed reference digest go into the journal, with no URL or token.
+
+An approved new fetch uses the shared bounded transport and encrypted intake. Native inspection must accept an actual PDF before the existing first transaction reserves the private path. The second transaction verifies exact bytes, scope and source evidence before committing the attachment. Intake cleanup is required even on failure. A source change, different bytes or competing custodian cannot silently acquire a new identity for the same occurrence.
+
+Verified same-request and new-request replays use retained bytes and native readback without another provider fetch. Write replays still require the installed Finance metadata policy. Stored reads and delayed streaming require current native parent access and exact original/attachment proof, with no network or temporary provider registration. The public file DTO reports only a generic external-document kind/provider and unknown original author/date; it excludes URLs, provider document IDs and private digests. Native import time remains separate from original time.
+
+Existing Monday asset kinds, source serialization, storage paths, journal and byte limits remain unchanged. The external branch uses the existing attachment table; it invents no Monday asset ID and adds no URL store. New source locations, unstructured text scanning, document revisions or provider grants require their own reviewed contracts.
+
+Validation uses fictional pure source/registry tests and a dedicated native durability suite with a fake transport. Native tests must run only through the guarded owned-schema launcher after the local DB slot is reserved. They must never target a public application schema or a live installation.

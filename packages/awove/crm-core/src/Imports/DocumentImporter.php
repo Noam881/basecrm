@@ -35,9 +35,63 @@ class DocumentImporter
     /** No target ID, path, checksum, fingerprint or successful outcome is accepted from a caller. */
     public function import($actor, string $boundary, string $batchId, int $identityMappingId, string $requestKey, #[\SensitiveParameter] array $source, UploadedFile $file): array
     {
-        abort_if(in_array($source['kind'] ?? null, ['generated-reference', 'generated-history', 'generated-document', 'generated-board-discussion', 'generated-source-activity'], true), 422, 'Use the generated reference writer.');
+        abort_if(in_array($source['kind'] ?? null, ['generated-reference', 'generated-history', 'generated-document', 'generated-board-discussion', 'generated-source-activity', 'external-document'], true), 422, 'Use the generated reference writer.');
 
         return $this->importFile($actor, $boundary, $batchId, $identityMappingId, $requestKey, $source, $file);
+    }
+
+    /** Resolves a registered retained original, never a caller URL or invented Asset ID. */
+    public function importExternal($actor, string $boundary, string $batchId, int $identityMappingId, string $requestKey, #[\SensitiveParameter] array $input): array
+    {
+        $this->outsideTransaction();
+        abort_unless(($input['kind'] ?? null) === 'external-document', 422, 'An external document occurrence is required.');
+        $source = DocumentSource::from($input);
+        abort_unless($source->isExternal(), 422, 'An external document occurrence is required.');
+        $requestKey = Metadata::uuid($requestKey);
+        $context = DB::transaction(fn () => $this->externalContext($actor, $boundary, $batchId, $identityMappingId, $source, true, true));
+        $external = ExternalDocumentSource::from($source->data)->withDigest($context['original']->digest());
+        $source = DocumentSource::from($external->data);
+        $replay = DB::transaction(function () use ($actor, $boundary, $batchId, $identityMappingId, $requestKey, $source, $external): ?array {
+            $context = $this->externalContext($actor, $boundary, $batchId, $identityMappingId, $source, true, true);
+            $mapping = $external->assertCustody($context['batch'], 'core.document', true);
+            if ($mapping === null) {
+                return null;
+            }
+            abort_unless($mapping->state === 'verified' && $mapping->target_id !== null, 409, 'External document requires reconciliation before fetching.');
+            $retained = $this->retained($actor, $mapping);
+            $fingerprint = $this->sourceFingerprint($context, $source, $this->transferInfo($retained));
+            $prior = Operation::where('batch_id', $batchId)->where('request_key', $requestKey)->first();
+            if ($prior?->state === 'verified') {
+                abort_unless($prior->mapping_id === $mapping->id && hash_equals($prior->source_fingerprint, $fingerprint), 409, 'External document replay changed.');
+                $receipt = $this->ledger->finish($actor, $boundary, $prior->id, $requestKey, $this->verifiedResult($retained));
+            } else {
+                $receipt = $external->claim($actor, $boundary, $batchId, 'core.document', ['request_key' => $requestKey, 'revision' => 1,
+                    'source_fingerprint' => $fingerprint, 'target_fingerprint' => $this->fingerprint($retained->document_id, $retained), 'previous_receipt_id' => null]);
+            }
+            $this->verifyCommitted($actor, $retained);
+            $this->externalContext($actor, $boundary, $batchId, $identityMappingId, $source, true, false);
+            $external->assertCustody($context['batch'], 'core.document', true);
+
+            return $this->result($receipt, $retained, false);
+        });
+        if ($replay !== null) {
+            return $replay;
+        }
+        app(ExternalDocumentProviders::class)->authorize($context['batch']->provider, $external);
+        $download = app(ExternalDocumentProviders::class)->download($context['batch']->provider, $external, $context['original']);
+        try {
+            abort_unless(hash_equals($external->data['link_digest'], $download->digest()), 409, 'External document original changed.');
+            $info = $this->documents->inspectFile($download->file());
+            abort_unless($info['extension'] === 'pdf' && $info['mime'] === 'application/pdf', 422, 'Only verified external PDF documents are supported.');
+            DB::transaction(fn () => $this->externalContext($actor, $boundary, $batchId, $identityMappingId, $source, true, true));
+
+            $result = $this->importFile($actor, $boundary, $batchId, $identityMappingId, $requestKey, $source->data, $download->file());
+            DB::transaction(fn () => $this->externalContext($actor, $boundary, $batchId, $identityMappingId, $source, true, false));
+
+            return $result;
+        } finally {
+            abort_unless($download->close(), 503, 'External document scratch cleanup requires review.');
+        }
     }
 
     public function importReference($actor, string $boundary, string $batchId, int $identityMappingId, string $requestKey, #[\SensitiveParameter] array $source, #[\SensitiveParameter] array $payload): array
@@ -211,7 +265,8 @@ class DocumentImporter
                     'previous_receipt_id' => null];
                 $receipt = $source->isSourceActivity()
                     ? app(SourceActivityLedger::class)->claim($user, $boundary, $batchId, $this->activityIdentity($context['batch'], $source), 'core.document', $claim)
-                    : $this->ledger->claim($user, $boundary, $batchId, $sourceIdentity, $claim);
+                    : ($source->isExternal() ? ExternalDocumentSource::from($source->data)->claim($user, $boundary, $batchId, 'core.document', $claim)
+                        : $this->ledger->claim($user, $boundary, $batchId, $sourceIdentity, $claim));
                 if ($receipt['state'] !== 'claimed' || $prior !== null) {
                     $transfer = $retained ?? (isset($receipt['id']) ? DocumentTransfer::where('operation_id', $receipt['id'])->first() : null);
                     if ($receipt['state'] === 'verified' && $transfer !== null) {
@@ -334,6 +389,22 @@ class DocumentImporter
 
             return;
         }
+        if ($transfer->sourceContext()->isExternal()) {
+            $this->verifyReceipt($transfer, $document);
+            $source = $transfer->sourceContext();
+            $operation = Operation::findOrFail($transfer->operation_id);
+            $context = $this->externalContext($actor, $transfer->boundary, $operation->batch_id, $transfer->identity_mapping_id, $source, false, false);
+            $canonical = ExternalDocumentSource::from($source->data)->assertCustody($context['batch'], 'core.document');
+            abort_unless($canonical && $canonical->state === 'verified' && $canonical->id === $operation->mapping_id
+                && $canonical->target_id === (string) $document->id
+                && ($context['identity'] instanceof Contact ? $document->contact_id === $context['identity']->id && $document->company_id === null
+                    : $document->company_id === $context['identity']->id && $document->contact_id === null)
+                && hash_equals($operation->source_fingerprint, $this->sourceFingerprint($context, $source, $this->transferInfo($transfer))),
+                409, 'External document retained context changed.');
+            $this->verifyReceipt($transfer->fresh(), $document->fresh());
+
+            return;
+        }
         if ($transfer->sourceContext()->isSourceActivity()) {
             $this->activityActor($actor);
         }
@@ -398,6 +469,11 @@ class DocumentImporter
         Gate::forUser($user)->authorize('view', $identity);
         $this->verifyReceipt($transfer, $document);
         $source = $transfer->sourceContext()->data;
+        if ($transfer->sourceContext()->isExternal()) {
+            $this->authorizeRead($actor, $document->fresh());
+
+            return ['kind' => 'external-document', 'author' => ['name' => null], 'source_created_at' => null, 'source_updated_at' => null, 'context' => null, 'remote_provider' => $source['remote_provider']];
+        }
         if ($transfer->sourceContext()->isSourceActivity()) {
             $this->authorizeRead($actor, $document->fresh());
 
@@ -478,8 +554,134 @@ class DocumentImporter
         return $transfer;
     }
 
+    /** Metadata and all current Gates precede reading the one protected original link cell. */
+    private function externalContext($actor, string $boundary, string $batchId, int $identityMappingId, DocumentSource $source, bool $write, bool $resolve): array
+    {
+        $user = $this->actor($actor, $write);
+        $this->boundary($boundary);
+        $data = $source->data;
+        $external = ExternalDocumentSource::from($data);
+        $batch = Batch::query()->when($write, fn ($q) => $q->lockForUpdate())->findOrFail(Metadata::uuid($batchId));
+        abort_unless($batch->boundary === $boundary && (! $write || $batch->state === 'open'), 409, 'External document batch changed.');
+        $external->assertCustody($batch, 'core.document', $write);
+        $ids = array_values(array_unique([$identityMappingId, $data['item_mapping_id'], $data['original_mapping_id']]));
+        sort($ids);
+        $maps = Mapping::whereIn('id', $ids)->orderBy('id')->when($write, fn ($q) => $q->lockForUpdate())->get()->keyBy('id');
+        abort_unless(count($ids) === $maps->count(), 409, 'External document parents are unavailable.');
+        foreach ($maps as $map) {
+            $this->mapping($map, $batch);
+        }
+        $identityMapping = $maps[$identityMappingId];
+        $item = $maps[$data['item_mapping_id']];
+        $originalMap = $maps[$data['original_mapping_id']];
+        $identity = match ($identityMapping->target_type) {
+            'core.contact' => Contact::findOrFail($this->targetId($identityMapping)),
+            'core.company' => Company::findOrFail($this->targetId($identityMapping)),
+            default => abort(409, 'External document identity changed.'),
+        };
+        $guard = function () use ($user, $batch, $maps, $identity, $item, $data, $write): void {
+            $freshUser = $this->actor($user, $write);
+            $freshIdentity = $identity->fresh();
+            abort_unless($freshIdentity !== null, 409, 'External document identity changed.');
+            Gate::forUser($freshUser)->authorize($write ? 'update' : 'view', $freshIdentity);
+            $related = [];
+            $includeContact = static function (Contact $contact) use (&$related): void {
+                $related['contact:'.$contact->id] = $contact;
+                $companyId = $contact->getAttribute('company_id');
+                if ($companyId !== null) {
+                    $related['company:'.$companyId] = Company::findOrFail($companyId);
+                }
+            };
+            if ($freshIdentity instanceof Contact) {
+                $includeContact($freshIdentity);
+            }
+            abort_unless($item->entity_type === 'item' && $item->entity_id === $data['item_id'] && $item->board_id === $data['board_id'], 409, 'External document Source parent changed.');
+            if ($item->target_type === 'core.lead') {
+                $lead = Lead::findOrFail($this->targetId($item));
+                Gate::forUser($freshUser)->authorize($write ? 'update' : 'view', $lead);
+                abort_unless($freshIdentity instanceof Contact ? $lead->contact_id === $freshIdentity->id : $lead->company_id === $freshIdentity->id, 409, 'External document profile association changed.');
+                if ($lead->contact_id !== null) {
+                    $includeContact(Contact::findOrFail($lead->contact_id));
+                }
+                if ($lead->company_id !== null) {
+                    $related['company:'.$lead->company_id] = Company::findOrFail($lead->company_id);
+                }
+            } else {
+                abort_unless($item->target_type === ($freshIdentity instanceof Contact ? 'core.contact' : 'core.company') && $item->target_id === (string) $freshIdentity->id, 409, 'External document profile changed.');
+            }
+            foreach ($related as $associated) {
+                Gate::forUser($freshUser)->authorize('view', $associated);
+            }
+            foreach ($maps as $map) {
+                $fresh = $map->fresh();
+                abort_unless($fresh && $fresh->only([...self::MAPPING_FIELDS, 'state']) === $map->only([...self::MAPPING_FIELDS, 'state']), 409, 'External document mappings changed.');
+                $this->mapping($fresh, $batch);
+            }
+            abort_unless(! $write || $batch->fresh()?->state === 'open', 409, 'External document batch changed.');
+        };
+        $guard();
+        if ($write) {
+            $this->sources->authorize($user, $batch, $identityMapping, $item, $source);
+            $guard();
+        }
+        $canonical = $external->assertCustody($batch, 'core.document', $write);
+        if ($resolve && ($canonical === null || $canonical->target_id === null)) {
+            app(ExternalDocumentProviders::class)->authorize($batch->provider, $external);
+        }
+        abort_unless($originalMap->target_type === 'core.document' && $originalMap->board_id === $item->board_id, 409, 'External original mapping changed.');
+        $originalTransfer = DocumentTransfer::whereIn('operation_id', Operation::where('mapping_id', $originalMap->id)->select('id'))->where('state', 'committed')->sole();
+        $origin = $originalTransfer->sourceContext()->data;
+        abort_unless($origin['kind'] === 'generated-reference', 409, 'An exact retained original-field reference is required.');
+        $originalDocument = Document::findOrFail($originalTransfer->document_id);
+        $this->authorizeRead($user, $originalDocument);
+        $originalTransfer->refresh();
+        $originalDocument->refresh();
+        $this->verifyReceipt($originalTransfer, $originalDocument);
+        $origin = $originalTransfer->sourceContext()->data;
+        abort_unless($origin['kind'] === 'generated-reference' && $originalTransfer->source_item_mapping_id === $item->id
+            && $origin['source_id'] === $data['item_id'] && $origin['reference_revision'] === $data['original_revision']
+            && in_array($data['column_id'], $origin['reference_columns'], true), 409, 'External original field association changed.');
+        $bytes = $this->storage->inspect($originalTransfer);
+        abort_unless($bytes['exists'] && $bytes['bytes_match'], 409, 'External original bytes changed.');
+        $original = null;
+        if ($resolve) {
+            // Transport registration is required before newly resolving a capability for a fetch.
+            // Replays with a retained canonical target resolve only for exact original integrity.
+            $raw = $this->storage->readVerified($originalTransfer, 3145728);
+            $header = "Generated source reference — created by Base CRM, not an original uploaded file.\n\n";
+            abort_unless(str_starts_with($raw, $header), 409, 'External original format changed.');
+            $payload = json_decode(substr($raw, strlen($header)), true, 32, JSON_THROW_ON_ERROR | JSON_BIGINT_AS_STRING);
+            unset($raw);
+            abort_unless(is_array($payload) && ($payload['provider'] ?? null) === $batch->provider && ($payload['account_id'] ?? null) === $batch->source_account
+                && ($payload['board_id'] ?? null) === $data['board_id'] && ($payload['item_id'] ?? null) === $data['item_id'], 409, 'External original Source identity changed.');
+            $cells = $payload['cells'] ?? null;
+            abort_unless(is_array($cells) && array_is_list($cells) && count($cells) <= 250, 409, 'External original fields changed.');
+            $selected = array_values(array_filter($cells, fn ($cell) => is_array($cell) && ($cell['id'] ?? null) === $data['column_id']));
+            abort_unless(count($selected) === 1 && $selected[0]['type'] === 'link' && $selected[0]['representation'] === 'json-string' && $selected[0]['available'] && is_string($selected[0]['value']), 422, 'An exact retained typed link is required.');
+            $original = ExternalDocumentOriginal::fromJson($selected[0]['value']);
+            unset($payload, $cells, $selected);
+            abort_unless($data['link_digest'] === null || hash_equals($data['link_digest'], $original->digest()), 409, 'External original changed.');
+        }
+        $guard();
+        $external->assertCustody($batch, 'core.document', $write);
+        $latestOriginal = $originalTransfer->fresh();
+        $latestDocument = $originalDocument->fresh();
+        abort_unless($latestOriginal && $latestDocument && $latestOriginal->getAttributes() === $originalTransfer->getAttributes()
+            && $latestDocument->getAttributes() === $originalDocument->getAttributes(), 409, 'External original evidence changed.');
+        $this->verifyReceipt($latestOriginal, $latestDocument);
+        $latestBytes = $this->storage->inspect($latestOriginal);
+        abort_unless($latestBytes['exists'] && $latestBytes['bytes_match'], 409, 'External original bytes changed.');
+        $historyFingerprint = $this->digest('external-original', [$originalMap->only(self::MAPPING_FIELDS), Operation::findOrFail($originalTransfer->operation_id)->result_fingerprint]);
+
+        return ['actor' => $user, 'batch' => $batch, 'identity_mapping' => $identityMapping, 'source_item' => $item,
+            'identity' => $identity, 'history_fingerprint' => $historyFingerprint, 'original' => $original];
+    }
+
     private function context($actor, string $boundary, string $batchId, int $identityMappingId, DocumentSource $source): array
     {
+        if ($source->isExternal()) {
+            return $this->externalContext($actor, $boundary, $batchId, $identityMappingId, $source, true, true);
+        }
         $user = $this->actor($actor);
         $this->boundary($boundary);
         $batch = Batch::lockForUpdate()->findOrFail(Metadata::uuid($batchId));
@@ -874,6 +1076,9 @@ class DocumentImporter
 
     private function sourceIdentity(array $context, DocumentSource $source): array
     {
+        if ($source->isExternal()) {
+            return ExternalDocumentSource::from($source->data)->identity();
+        }
         if ($source->isSourceActivity()) {
             return app(SourceActivityLedger::class)->source($this->activityIdentity($context['batch'], $source));
         }
