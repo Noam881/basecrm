@@ -74,6 +74,7 @@ function validSource(source: IdentityDocument["source"]): boolean {
             "generated-history",
             "generated-document",
             "generated-source-activity",
+            "external-document",
             "generated-board-discussion",
             "board-discussion-attachment",
         ].includes(source.kind) ||

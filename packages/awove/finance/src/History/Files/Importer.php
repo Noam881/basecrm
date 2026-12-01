@@ -3,6 +3,8 @@
 namespace Awove\Finance\History\Files;
 
 use Awove\Core\Imports\Batch;
+use Awove\Core\Imports\ExternalDocumentOriginal;
+use Awove\Core\Imports\ExternalDocumentProviders;
 use Awove\Core\Imports\Ledger;
 use Awove\Core\Imports\Mapping;
 use Awove\Core\Imports\Metadata;
@@ -27,14 +29,70 @@ class Importer
     public function __construct(private Ledger $ledger, private Sources $sources, private Storage $storage, private Documents $documents) {}
 
     /** A source adapter must authorize the exact Finance occurrence before it fetches any bytes. */
-    public function authorizeSource($actor, string $boundary, string $batchId, array $input): void
+    public function authorizeSource($actor, string $boundary, string $batchId, #[\SensitiveParameter] array $input): void
     {
         $this->outside();
         $source = Source::from($input);
-        DB::transaction(fn () => $this->context($actor, $boundary, $batchId, $source, true, true));
+        DB::transaction(fn () => $source->isExternal()
+            ? $this->externalContext($actor, $boundary, $batchId, $source, true, true, $source->data['link_digest'] === null)
+            : $this->context($actor, $boundary, $batchId, $source, true, true));
     }
 
-    public function import($actor, string $boundary, string $batchId, string $requestKey, array $input, UploadedFile $file): array
+    public function import($actor, string $boundary, string $batchId, string $requestKey, #[\SensitiveParameter] array $input, UploadedFile $file): array
+    {
+        abort_if(($input['kind'] ?? null) === 'external-document', 422, 'Use the external document writer.');
+
+        return $this->importFile($actor, $boundary, $batchId, $requestKey, $input, $file);
+    }
+
+    /** A registered provider fetches new bytes; a genuine verified replay never fetches again. */
+    public function importExternal($actor, string $boundary, string $batchId, string $requestKey, #[\SensitiveParameter] array $input): array
+    {
+        $this->outside();
+        $source = Source::from($input);
+        abort_unless($source->isExternal(), 422, 'An external document occurrence is required.');
+        $requestKey = Metadata::uuid($requestKey);
+        $prepared = DB::transaction(function () use ($actor, $boundary, $batchId, $requestKey, $source): array {
+            $context = $this->externalContext($actor, $boundary, $batchId, $source, true, true, true);
+            $resolved = Source::from($source->external()->withDigest($context['external_original']->digest())->data);
+            $mapping = $resolved->external()->assertCustody($context['batch'], 'finance.history-attachment', true);
+            if ($mapping !== null) {
+                abort_unless($mapping->state === 'verified' && $mapping->target_id !== null, 409, 'External document needs reconciliation.');
+                $retained = $this->retained($actor, $mapping);
+                $fingerprint = $this->sourceFingerprint($context, $resolved, $this->info($retained));
+                $prior = Operation::where('batch_id', $batchId)->where('request_key', $requestKey)->first();
+                if ($prior?->state === 'verified') {
+                    abort_unless($prior->mapping_id === $mapping->id && hash_equals($prior->source_fingerprint, $fingerprint), 409, 'External document replay changed.');
+                    $receipt = $this->ledger->finish($actor, $boundary, $prior->id, $requestKey, $this->verifiedResult($retained));
+                } else {
+                    $receipt = $resolved->external()->claim($actor, $boundary, $batchId, 'finance.history-attachment', ['request_key' => $requestKey, 'revision' => 1,
+                        'source_fingerprint' => $fingerprint, 'target_fingerprint' => $this->fingerprint($retained), 'previous_receipt_id' => null]);
+                }
+                $this->context($actor, $boundary, $batchId, $resolved, true, true);
+
+                return ['result' => $this->result($receipt, $retained, false)];
+            }
+            abort_unless(! Operation::where('batch_id', $batchId)->where('request_key', $requestKey)->exists(), 409, 'External document request changed.');
+
+            return ['source' => $resolved, 'original' => $context['external_original'], 'provider' => $context['batch']->provider];
+        });
+        if (isset($prepared['result'])) {
+            return $prepared['result'];
+        }
+        $download = app(ExternalDocumentProviders::class)->download($prepared['provider'], $prepared['source']->external(), $prepared['original']);
+        try {
+            abort_unless(hash_equals($prepared['source']->data['link_digest'], $download->digest()), 409, 'External document reference changed.');
+            $file = $download->file();
+            $info = $this->documents->inspectFile($file);
+            abort_unless($info['extension'] === 'pdf' && $info['mime'] === 'application/pdf', 422, 'A verified external PDF is required.');
+
+            return $this->importFile($actor, $boundary, $batchId, $requestKey, $prepared['source']->data, $file);
+        } finally {
+            abort_unless($download->close(), 503, 'Encrypted import intake cleanup requires review.');
+        }
+    }
+
+    private function importFile($actor, string $boundary, string $batchId, string $requestKey, #[\SensitiveParameter] array $input, UploadedFile $file): array
     {
         $this->outside();
         $source = Source::from($input);
@@ -57,8 +115,11 @@ class Importer
 
                     return $this->result($receipt, $retained, false);
                 }
-                $receipt = $this->ledger->claim($actor, $boundary, $batchId, $identity, ['request_key' => $requestKey, 'revision' => 1,
-                    'source_fingerprint' => $fingerprint, 'target_fingerprint' => $retained ? $this->fingerprint($retained) : null, 'previous_receipt_id' => null]);
+                $claim = ['request_key' => $requestKey, 'revision' => 1,
+                    'source_fingerprint' => $fingerprint, 'target_fingerprint' => $retained ? $this->fingerprint($retained) : null, 'previous_receipt_id' => null];
+                $receipt = $source->isExternal()
+                    ? $source->external()->claim($actor, $boundary, $batchId, 'finance.history-attachment', $claim)
+                    : $this->ledger->claim($actor, $boundary, $batchId, $identity, $claim);
                 if ($receipt['state'] !== 'claimed' || $prior !== null) {
                     $row = $retained ?? (isset($receipt['id']) ? Attachment::where('operation_id', $receipt['id'])->first() : null);
                     if ($receipt['state'] === 'verified') {
@@ -71,7 +132,7 @@ class Importer
                 }
                 $id = (string) Str::uuid();
                 $row = Attachment::create(['id' => $id, 'operation_id' => $receipt['id'], 'record_id' => $context['record']->id, 'entry_id' => $context['entry']->id,
-                    'record_mapping_id' => $source->data['item_mapping_id'], 'entry_mapping_id' => $source->data['entry_mapping_id'],
+                    'record_mapping_id' => $source->data['item_mapping_id'], 'entry_mapping_id' => $source->entryMappingId(),
                     'boundary' => $boundary, 'storage_boundary' => $this->storage->boundary(), 'private_path' => $this->storage->path($id, $info['extension']),
                     'original_name' => $info['name'], 'mime_type' => $info['mime'], 'size_bytes' => $info['size'], 'sha256' => $info['sha256'],
                     'source_metadata' => $source->data, 'state' => 'reserved', 'created_at' => now()]);
@@ -191,6 +252,9 @@ class Importer
 
     private function context($actor, string $boundary, string $batchId, Source $source, bool $write, bool $lock): array
     {
+        if ($source->isExternal()) {
+            return $this->externalContext($actor, $boundary, $batchId, $source, $write, $lock);
+        }
         $before = $this->proofContext($actor, $boundary, $batchId, $source, $write, $lock);
         if ($write) {
             $this->sources->authorize($before['actor'], $before['batch'], $before['record_mapping'], $before['entry_mapping'], $source);
@@ -245,6 +309,71 @@ class Importer
         return compact('user', 'batch', 'record', 'entry', 'proof') + ['actor' => $user, 'record_mapping' => $recordMapping, 'entry_mapping' => $entryMapping];
     }
 
+    /** No Entry payload is selected until native scope, canonical custody and write policies pass. */
+    private function externalMetadata($actor, string $boundary, string $batchId, Source $source, bool $write, bool $lock, bool $fetch, bool $authorize = true): array
+    {
+        $user = Access::actor($actor, $write);
+        abort_unless(hash_equals(Runtime::current()['boundary'], Metadata::digest($boundary)), 409, 'Finance file runtime changed.');
+        $batch = Batch::query()->when($lock, fn ($q) => $q->lockForUpdate())->findOrFail(Metadata::uuid($batchId));
+        abort_unless($batch->boundary === $boundary && (! $write || $batch->state === 'open'), 409, 'Finance import batch is unavailable.');
+        $recordMapping = Mapping::query()->when($lock, fn ($q) => $q->lockForUpdate())->findOrFail($source->data['item_mapping_id']);
+        $entryMapping = Mapping::query()->when($lock, fn ($q) => $q->lockForUpdate())->findOrFail($source->entryMappingId());
+        foreach ([$recordMapping, $entryMapping] as $mapping) {
+            abort_unless($mapping->boundary === $boundary && $mapping->provider === $batch->provider && $mapping->source_account === $batch->source_account
+                && $mapping->board_id === $source->data['board_id'] && $mapping->state === 'verified' && $this->numeric($mapping->target_id), 409, 'Verified Financial source mappings are required.');
+        }
+        abort_unless($recordMapping->entity_type === 'item' && $recordMapping->entity_id === $source->data['item_id']
+            && $recordMapping->target_role === 'finance-history-record' && $recordMapping->target_type === 'finance.history-record'
+            && $entryMapping->entity_type === 'item' && $entryMapping->entity_id === $source->data['item_id']
+            && $entryMapping->target_role === 'finance-history-entry' && $entryMapping->target_type === 'finance.history-entry', 409, 'External Finance parent changed.');
+        $record = Access::view($user, (int) $recordMapping->target_id, $lock);
+        $root = Operation::findOrFail($record->operation_id);
+        $recordProof = Fingerprints::record($record);
+        $this->proofReceipt($root, $recordMapping, 'finance.history-record', (string) $record->id, $recordProof);
+        $entry = Entry::query()->select(['id', 'record_id', 'entry_kind', 'source_revision', 'source_mapping_id', 'operation_id', 'parent_entry_id', 'previous_entry_id'])
+            ->when($lock, fn ($q) => $q->lockForUpdate())->where('record_id', $record->id)->findOrFail((int) $entryMapping->target_id);
+        abort_unless($entry->source_mapping_id === $entryMapping->id && $entry->entry_kind === 'facts'
+            && $entry->source_revision === $source->data['original_revision'] && $entry->parent_entry_id === null, 409, 'A verified exact Finance facts original is required.');
+        $operation = Operation::findOrFail($entry->operation_id);
+        abort_unless($operation->mapping_id === $entryMapping->id && $operation->state === 'verified' && $operation->result_target_type === 'finance.history-entry'
+            && $operation->result_target_id === (string) $entry->id && is_string($operation->result_fingerprint), 409, 'Retained Financial evidence changed.');
+        $canonical = $source->external()->assertCustody($batch, 'finance.history-attachment', $lock);
+        $proof = Fingerprints::digest('file-context', [$recordMapping->only(self::MAP), $entryMapping->only(self::MAP), $recordProof, $operation->result_fingerprint, null]);
+        if ($write && $authorize) {
+            $this->sources->authorize($user, $batch, $recordMapping, $entryMapping, $source);
+            if ($fetch && $canonical === null) {
+                app(ExternalDocumentProviders::class)->authorize($batch->provider, $source->external());
+            }
+            // Policy callbacks and current actor/profile scope are rechecked before any raw link is loaded.
+            $after = $this->externalMetadata($actor, $boundary, $batchId, $source, $write, $lock, false, false);
+            abort_unless(hash_equals($proof, $after['proof']), 409, 'Finance external reference changed.');
+
+            return $after;
+        }
+
+        return compact('user', 'batch', 'record', 'entry', 'operation', 'proof') + ['actor' => $user, 'record_mapping' => $recordMapping, 'entry_mapping' => $entryMapping];
+    }
+
+    private function externalContext($actor, string $boundary, string $batchId, Source $source, bool $write, bool $lock, bool $fetch = false): array
+    {
+        $before = $this->externalMetadata($actor, $boundary, $batchId, $source, $write, $lock, $fetch);
+        $entry = Entry::where('record_id', $before['record']->id)->findOrFail($before['entry']->id);
+        $this->proofReceipt($before['operation'], $before['entry_mapping'], 'finance.history-entry', (string) $entry->id, Fingerprints::entry($entry));
+        $payload = $entry->payload;
+        abort_unless(is_array($payload['facts'] ?? null) && array_is_list($payload['facts']), 409, 'Financial link original is unavailable.');
+        $matches = array_values(array_filter($payload['facts'], fn ($fact) => is_array($fact) && ($fact['key'] ?? null) === $source->data['column_id']));
+        abort_unless(count($matches) === 1 && ($matches[0]['value_kind'] ?? null) === 'link' && ($matches[0]['availability'] ?? null) === 'present'
+            && ($matches[0]['json_type'] ?? null) === 'object' && is_string($matches[0]['raw_json'] ?? null), 409, 'A typed Finance link original is required.');
+        $original = ExternalDocumentOriginal::fromJson($matches[0]['raw_json']);
+        abort_unless($source->data['link_digest'] === null || hash_equals($source->data['link_digest'], $original->digest()), 409, 'External document reference changed.');
+        unset($payload, $matches);
+        $after = $this->externalMetadata($actor, $boundary, $batchId, $source, $write, $lock, false);
+        abort_unless(hash_equals($before['proof'], $after['proof']) && hash_equals($after['operation']->result_fingerprint, Fingerprints::entry($entry->fresh())),
+            409, 'Finance external reference changed.');
+
+        return $after + ['external_original' => $original];
+    }
+
     private function proofReceipt(Operation $operation, Mapping $mapping, string $type, string $id, string $fingerprint): void
     {
         abort_unless($operation->mapping_id === $mapping->id && $operation->state === 'verified' && $operation->result_target_type === $type
@@ -280,6 +409,10 @@ class Importer
 
     private function sourceIdentity(Source $source): array
     {
+        if ($source->isExternal()) {
+            return $source->external()->identity();
+        }
+
         return ['board_id' => $source->data['board_id'], 'entity_type' => 'asset', 'entity_id' => $source->data['asset_id'], 'target_role' => 'finance-history-attachment',
             'relation_key' => Fingerprints::digest('file-occurrence', [array_intersect_key($source->data, array_flip(['item_mapping_id', 'item_id', 'entry_mapping_id', 'kind', 'column_id', 'source_index', 'update_id', 'reply_id']))])];
     }

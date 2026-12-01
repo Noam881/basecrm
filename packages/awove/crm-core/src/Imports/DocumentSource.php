@@ -13,7 +13,16 @@ final readonly class DocumentSource
     /** The journal's legacy column is a Mapping FK; board sources never masquerade as Item metadata. */
     public function contextMappingId(): int
     {
+        if ($this->isExternal()) {
+            return $this->data['item_mapping_id'];
+        }
+
         return $this->data[$this->usesBoardContext() ? 'source_board_mapping_id' : 'source_item_mapping_id'];
+    }
+
+    public function isExternal(): bool
+    {
+        return $this->data['kind'] === 'external-document';
     }
 
     public function isBoardDiscussion(): bool
@@ -33,6 +42,9 @@ final readonly class DocumentSource
 
     public static function from(#[\SensitiveParameter] array $input): self
     {
+        if (($input['kind'] ?? null) === 'external-document') {
+            return new self(ExternalDocumentSource::from($input)->data);
+        }
         if (($input['kind'] ?? null) === 'generated-source-activity') {
             return new self(SourceActivitySource::validate($input));
         }

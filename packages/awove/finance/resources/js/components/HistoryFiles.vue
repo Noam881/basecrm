@@ -16,6 +16,12 @@ withDefaults(defineProps<{ files: HistoryFile[]; showEmpty?: boolean }>(), {
                 <strong
                     ><bdi>{{ file.name }}</bdi></strong
                 >
+                <p
+                    v-if="file.source.kind === 'external-document'"
+                    class="crm-muted"
+                >
+                    {{ t("Retained external document") }}
+                </p>
                 <p class="crm-muted">
                     <bdi>{{
                         Math.max(1, Math.ceil(file.size_bytes / 1024))
