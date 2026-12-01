@@ -278,3 +278,14 @@ it('refuses an ambient transaction before resolving or fetching an external orig
     }
     expect($f['transport']->calls)->toBe(0)->and(Document::count())->toBe(1)->and(DocumentTransfer::count())->toBe(1);
 });
+
+it('binds retained reads to their exact canonical occurrence and original context fingerprint', function (string $change) {
+    $f = coreExternalFixture();
+    $result = importCoreExternal($f);
+    $document = Document::findOrFail($result['document_id']);
+    $operation = Operation::findOrFail($document->importTransfer()->firstOrFail()->operation_id);
+    $mappingId = $change === 'canonical' ? $operation->mapping_id : $f['parent']['mapping_id'];
+    DB::table('crm_import_mappings')->where('id', $mappingId)->update(['relation_key' => 'changed-reviewed-source-context']);
+    expect(fn () => app(DocumentImporter::class)->authorizeRead($f['user'], $document))->toThrow(HttpException::class, 'retained context changed');
+    expect($f['transport']->calls)->toBe(1)->and(Document::count())->toBe(2);
+})->with(['canonical', 'parent-proof']);

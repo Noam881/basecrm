@@ -390,7 +390,17 @@ class DocumentImporter
         }
         if ($transfer->sourceContext()->isExternal()) {
             $this->verifyReceipt($transfer, $document);
-            $this->externalContext($actor, $transfer->boundary, Operation::findOrFail($transfer->operation_id)->batch_id, $transfer->identity_mapping_id, $transfer->sourceContext(), false, false);
+            $source = $transfer->sourceContext();
+            $operation = Operation::findOrFail($transfer->operation_id);
+            $context = $this->externalContext($actor, $transfer->boundary, $operation->batch_id, $transfer->identity_mapping_id, $source, false, false);
+            $canonical = ExternalDocumentSource::from($source->data)->assertCustody($context['batch'], 'core.document');
+            abort_unless($canonical && $canonical->state === 'verified' && $canonical->id === $operation->mapping_id
+                && $canonical->target_id === (string) $document->id
+                && ($context['identity'] instanceof Contact ? $document->contact_id === $context['identity']->id && $document->company_id === null
+                    : $document->company_id === $context['identity']->id && $document->contact_id === null)
+                && hash_equals($operation->source_fingerprint, $this->sourceFingerprint($context, $source, $this->transferInfo($transfer))),
+                409, 'External document retained context changed.');
+            $this->verifyReceipt($transfer->fresh(), $document->fresh());
 
             return;
         }
