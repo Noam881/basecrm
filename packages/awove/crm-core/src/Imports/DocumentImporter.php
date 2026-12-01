@@ -587,8 +587,9 @@ class DocumentImporter
             $related = [];
             $includeContact = static function (Contact $contact) use (&$related): void {
                 $related['contact:'.$contact->id] = $contact;
-                if ($contact->company_id !== null) {
-                    $related['company:'.$contact->company_id] = Company::findOrFail($contact->company_id);
+                $companyId = $contact->getAttribute('company_id');
+                if ($companyId !== null) {
+                    $related['company:'.$companyId] = Company::findOrFail($companyId);
                 }
             };
             if ($freshIdentity instanceof Contact) {
