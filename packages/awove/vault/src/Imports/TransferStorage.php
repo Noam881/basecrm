@@ -5,6 +5,7 @@ namespace Awove\Vault\Imports;
 use Awove\Core\Imports\Metadata;
 use Awove\Core\Installation;
 use Awove\Vault\Models\Attachment;
+use Awove\Vault\Models\BoardAssetTransfer;
 use Awove\Vault\Models\ImportFileTransfer;
 use Illuminate\Support\Facades\Storage;
 use League\Flysystem\Local\LocalFilesystemAdapter;
@@ -26,13 +27,13 @@ final class TransferStorage
         return 'vault/'.hash('sha256', (string) Installation::manifest()['id']).'/imports/'.Metadata::uuid($id).'.enc';
     }
 
-    public function exists(ImportFileTransfer $transfer): bool
+    public function exists(ImportFileTransfer|BoardAssetTransfer $transfer): bool
     {
         return is_file($this->absolute($transfer));
     }
 
     /** Accepted native rotations change the reference, never the original reserved ownership path. */
-    public function current(ImportFileTransfer $transfer, Attachment $file): bool
+    public function current(ImportFileTransfer|BoardAssetTransfer $transfer, Attachment $file): bool
     {
         abort_unless($file->installation_id === Installation::manifest()['id'] && $file->id === $transfer->file_id && $file->item_id === $transfer->item_id, 409);
         $path = $file->private_path;
@@ -45,7 +46,7 @@ final class TransferStorage
         return is_file($this->absolute($transfer, false, $path));
     }
 
-    public function write(ImportFileTransfer $transfer, string $ciphertext): void
+    public function write(ImportFileTransfer|BoardAssetTransfer $transfer, string $ciphertext): void
     {
         $path = $this->absolute($transfer, true);
         abort_unless(! file_exists($path) && strlen($ciphertext) <= 14681088, 409);
@@ -58,7 +59,7 @@ final class TransferStorage
         }
     }
 
-    public function cleanup(ImportFileTransfer $transfer): void
+    public function cleanup(ImportFileTransfer|BoardAssetTransfer $transfer): void
     {
         $path = $this->absolute($transfer);
         if (file_exists($path)) {
@@ -66,7 +67,7 @@ final class TransferStorage
         }
     }
 
-    private function absolute(ImportFileTransfer $transfer, bool $create = false, ?string $reference = null): string
+    private function absolute(ImportFileTransfer|BoardAssetTransfer $transfer, bool $create = false, ?string $reference = null): string
     {
         abort_unless($transfer->installation_id === Installation::manifest()['id'] && hash_equals($transfer->storage_boundary, $this->boundary())
             && $transfer->private_path === $this->path($transfer->id), 409);
