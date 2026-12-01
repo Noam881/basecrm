@@ -11,6 +11,8 @@ class MondayActivitySource
 {
     private const QUERY = 'query BaseCrmVaultActivityPage($boards:[ID!]!,$items:[ID!]!,$from:ISO8601DateTime!,$to:ISO8601DateTime!,$page:Int!,$limit:Int!) { me { account { id } } version { value } boards(ids:$boards,limit:1,state:all) { id activity_logs(item_ids:$items,from:$from,to:$to,page:$page,limit:$limit) { id event entity user_id created_at account_id data } } }';
 
+    private const BOARD_QUERY = 'query BaseCrmVaultBoardActivityPage($boards:[ID!]!,$from:ISO8601DateTime!,$to:ISO8601DateTime!,$page:Int!,$limit:Int!) { me { account { id } } version { value } boards(ids:$boards,limit:1,state:all) { id activity_logs(from:$from,to:$to,page:$page,limit:$limit) { id event entity user_id created_at account_id data } } }';
+
     public function __construct(private MondaySource $transport) {}
 
     public function fetch(Request $request, MondayActivityCatalog $catalog, int $page): array
@@ -19,9 +21,12 @@ class MondayActivitySource
         $m = $catalog->data();
         $s = $m['shards'][$page];
         $expected = $catalog->page($page)['events'];
-        $variables = ['boards' => [$s['board_id']], 'items' => [$s['item_id']], 'from' => $s['from'], 'to' => $s['to'], 'page' => $s['page'], 'limit' => $s['limit']];
-        $first = $this->rows($this->transport->query($request, self::QUERY, $variables), $m, $s, $expected);
-        $second = $this->rows($this->transport->query($request, self::QUERY, $variables), $m, $s, $expected);
+        $board = $m['version'] === 2 && $s['selector_kind'] === 'board';
+        $query = $board ? self::BOARD_QUERY : self::QUERY;
+        $variables = ['boards' => [$s['board_id']], ...$board ? [] : ['items' => [$s['item_id']]],
+            'from' => $s['from'], 'to' => $s['to'], 'page' => $s['page'], 'limit' => $s['limit']];
+        $first = $this->rows($this->transport->query($request, $query, $variables), $m, $s, $expected);
+        $second = $this->rows($this->transport->query($request, $query, $variables), $m, $s, $expected);
         MondaySourceFailure::check($first === $second, 'source_mismatch');
         $catalog->data();
         ImportWindow::require($request);

@@ -42,7 +42,7 @@ final class MondayActivityCatalog
         abort_unless(hash_equals($this->hash, hash('sha256', $bytes)), 503);
         $m = json_decode($bytes, true, 32, JSON_THROW_ON_ERROR);
         Metadata::exact($m, ['version', 'approved', 'installation_id', 'boundary', 'provider', 'account_id', 'api_version', 'code_revision', 'mapping_revision', 'plan_revision', 'batch_key', 'identity_mapping_id', 'total', 'shards']);
-        abort_unless($m['version'] === 1 && $m['approved'] === true && $m['installation_id'] === Installation::manifest()['id']
+        abort_unless(in_array($m['version'], [1, 2], true) && $m['approved'] === true && $m['installation_id'] === Installation::manifest()['id']
             && $m['provider'] === 'monday' && $m['api_version'] === ReadOnlyClient::API_VERSION && $m['boundary'] === Runtime::current()['boundary']
             && is_int($m['identity_mapping_id']) && $m['identity_mapping_id'] > 0 && is_int($m['total']) && $m['total'] > 0 && $m['total'] <= 25000
             && is_array($m['shards']) && array_is_list($m['shards']) && count($m['shards']) > 0 && count($m['shards']) <= 5000
@@ -53,15 +53,15 @@ final class MondayActivityCatalog
         Metadata::uuid($m['batch_key']);
         $files = $requestKeys = [];
         foreach ($m['shards'] as $i => $s) {
-            Metadata::exact($s, ['file', 'sha256', 'board_id', 'item_id', 'from', 'to', 'page', 'limit', 'board_mapping_id', 'event_keys', 'request_keys']);
+            $keys = ['file', 'sha256', 'board_id', 'item_id', 'from', 'to', 'page', 'limit', 'board_mapping_id', 'event_keys', 'request_keys'];
+            Metadata::exact($s, $m['version'] === 1 ? $keys : [...$keys, 'selector_kind', 'selector_evidence']);
+            $this->selector($m['version'], $s);
             abort_unless(is_string($s['file']) && preg_match('/^activity-[a-f0-9]{16}\.json$/D', $s['file']) && ! isset($files[$s['file']])
                 && is_int($s['page']) && $s['page'] > 0 && $s['page'] <= 10000 && is_int($s['limit']) && $s['limit'] > 0 && $s['limit'] <= 100
                 && is_int($s['board_mapping_id']) && $s['board_mapping_id'] > 0 && is_array($s['event_keys']) && array_is_list($s['event_keys'])
                 && count($s['event_keys']) > 0 && count($s['event_keys']) <= $s['limit']
                 && is_array($s['request_keys']) && array_is_list($s['request_keys']) && count($s['request_keys']) === count($s['event_keys']), 503);
-            foreach (['board_id', 'item_id'] as $key) {
-                Metadata::opaque($s[$key]);
-            }
+            Metadata::opaque($s['board_id']);
             foreach (['from', 'to'] as $key) {
                 abort_unless(is_string($s[$key]) && preg_match('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/D', $s[$key]), 503);
             }
@@ -121,8 +121,15 @@ final class MondayActivityCatalog
                 && in_array('whole_owner_unclassified', $context['review_flags'], true)
                 && $context['metadata']['account_id'] === $m['account_id']
                 && self::key($s['board_id'], $context['metadata']['id']) === $s['event_keys'][$i], 503);
-            $match = array_filter($context['evidence']['provider_matches'], fn ($r) => $r['board_id'] === $s['board_id'] && $r['item_id'] === $s['item_id']);
-            abort_unless($match !== [], 503);
+            $boardSelector = $m['version'] === 2 && $s['selector_kind'] === 'board';
+            $members = $context['evidence']['provider_matches'];
+            $match = array_filter($members, fn ($r) => $r['board_id'] === $s['board_id'] && ($boardSelector || $r['item_id'] === $s['item_id']));
+            if ($boardSelector && $members === []) {
+                // Absence of provider matches is explicit, never a fake Board-as-Item match.
+                abort_unless(in_array('board_observed_no_selected_item_match', $context['review_flags'], true), 503);
+            } else {
+                abort_unless($match !== [], 503);
+            }
             $firstPage = $this->index[$s['event_keys'][$i]];
             if ($firstPage !== $index) {
                 $firstPosition = array_search($s['event_keys'][$i], $m['shards'][$firstPage]['event_keys'], true);
@@ -130,6 +137,11 @@ final class MondayActivityCatalog
                 abort_unless(SourceActivityEnvelope::json($original['context']) === SourceActivityEnvelope::json($context), 503);
             }
             $page['events'][$i]['context'] = $context;
+        }
+
+        if ($m['version'] === 2 && $s['selector_kind'] === 'board') {
+            $metadata = array_map(fn ($entry) => $entry['context']['metadata'], $page['events']);
+            abort_unless(hash_equals($s['selector_evidence']['metadata_sha256'], hash('sha256', SourceActivityEnvelope::json($metadata))), 503);
         }
 
         return $this->pages[$index] = $page;
@@ -196,6 +208,23 @@ final class MondayActivityCatalog
     public static function key(string $board, string $id): string
     {
         return hash('sha256', SourceActivityEnvelope::json([$board, $id]));
+    }
+
+    /** A pinned census selector is not an Item, interpreted payload reference or business owner. */
+    private function selector(int $version, array $shard): void
+    {
+        if ($version === 1 || ($shard['selector_kind'] ?? null) === 'item') {
+            Metadata::opaque($shard['item_id']);
+            abort_unless($version === 1 || $shard['selector_evidence'] === null, 503);
+
+            return;
+        }
+        abort_unless($shard['selector_kind'] === 'board' && $shard['item_id'] === null && is_array($shard['selector_evidence']), 503);
+        $evidence = $shard['selector_evidence'];
+        Metadata::exact($evidence, ['kind', 'report_sha256', 'metadata_sha256']);
+        abort_unless($evidence['kind'] === 'board-census', 503);
+        Metadata::digest($evidence['report_sha256']);
+        Metadata::digest($evidence['metadata_sha256']);
     }
 
     private function current(): void
