@@ -1,5 +1,6 @@
 <?php
 
+use App\Integrations\Monday\ReadOnlyClient;
 use App\Models\User;
 use Awove\Core\Imports\Batch;
 use Awove\Core\Imports\Ledger;
@@ -16,6 +17,12 @@ use Awove\Core\Services\Leads;
 use Awove\Vault\Access;
 use Awove\Vault\Enrollment;
 use Awove\Vault\Http\SourceEventReviewController;
+use Awove\Vault\Imports\ImportWindow;
+use Awove\Vault\Imports\MondayActivityCatalog;
+use Awove\Vault\Imports\MondayActivityImport;
+use Awove\Vault\Imports\MondayActivityRegistration;
+use Awove\Vault\Imports\MondaySourceFailure;
+use Awove\Vault\Imports\MondayToken;
 use Awove\Vault\Imports\SourceEventPolicy;
 use Awove\Vault\Imports\SourceEventReviewResolver;
 use Awove\Vault\Imports\SourceEventReviews;
@@ -31,6 +38,7 @@ use Awove\Vault\Unlocks;
 use Carbon\CarbonImmutable;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Events\TransactionCommitted;
+use Illuminate\Filesystem\Filesystem;
 use Illuminate\Foundation\Testing\RefreshDatabaseState;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Exceptions\StreamedResponseException;
@@ -63,7 +71,7 @@ beforeEach(function () {
     $this->withoutVite();
     $this->vsaManifest = tempnam(sys_get_temp_dir(), 'fictional-vault-activity-');
     file_put_contents($this->vsaManifest, json_encode(['id' => 'fictional-source-activity', 'modules' => ['vault']]));
-    config(['core.manifest' => $this->vsaManifest, 'core.installation' => 'fictional-source-activity', 'vault.auth_mode' => 'email_riddle',
+    config(['core.manifest' => $this->vsaManifest, 'core.installation' => 'fictional-source-activity', 'app.debug' => false, 'vault.auth_mode' => 'email_riddle',
         'vault.key_file' => null, 'vault.active_key' => 'fictional-events', 'vault.keys' => ['fictional-events' => base64_encode(random_bytes(32))],
         'hashing.argon.memory' => 1024, 'hashing.argon.time' => 1, 'hashing.argon.threads' => 1, 'mail.default' => 'array', 'mail.mailers.array.transport' => 'array']);
     $this->artisan('crm:install')->assertSuccessful();
@@ -76,6 +84,9 @@ afterEach(function () {
         DB::rollBack();
     }
     @unlink($this->vsaManifest);
+    foreach ($this->activityDirectories ?? [] as $directory) {
+        (new Filesystem)->deleteDirectory($directory);
+    }
     $this->artisan('migrate:fresh', ['--force' => true])->assertSuccessful();
     RefreshDatabaseState::$migrated = false;
 });
@@ -91,7 +102,7 @@ function vsaMap(array $f, array $source, string $type, int $id): int
     return $r['mapping_id'];
 }
 
-function vsaFixture(bool $register = true): array
+function vsaFixture(bool $register = true, string $provider = 'fixture-vault-event'): array
 {
     $user = User::factory()->create(['name' => 'Yael Cohen', 'active' => true, 'email_verified_at' => now()]);
     $user->assignRole('Administrator');
@@ -102,7 +113,7 @@ function vsaFixture(bool $register = true): array
         'owner_id' => $user->id, 'status_id' => 'new', 'priority' => 'normal', 'source' => 'Unknown']);
     $ledger = app(Ledger::class);
     $boundary = $ledger->boundary($user);
-    $batch = $ledger->start($user, $boundary, ['batch_key' => (string) Str::uuid(), 'provider' => 'fixture-vault-event', 'source_account' => '8800',
+    $batch = $ledger->start($user, $boundary, ['batch_key' => (string) Str::uuid(), 'provider' => $provider, 'source_account' => '8800',
         'mapping_revision' => str_repeat('a', 64), 'code_revision' => str_repeat('b', 40), 'plan_revision' => str_repeat('c', 64)]);
     $f = compact('user', 'company', 'contact', 'lead', 'ledger', 'boundary', 'batch');
     $f['identity_map'] = vsaMap($f, ['board_id' => 'account', 'entity_type' => 'account', 'entity_id' => '8800', 'target_role' => 'internal-company', 'relation_key' => 'primary'], 'core.company', $company->id);
@@ -660,3 +671,398 @@ it('rechecks a nested Contact company for a Lead-only provider match before rele
         ->and(UnlockGrant::sole()->getAttributes())->toBe($grant)
         ->and($f['lead']->fresh()->contact_id)->toBe($f['contact']->id)->and($f['lead']->fresh()->company_id)->toBe($f['company']->id);
 })->with(['association changed' => false, 'company access revoked' => true]);
+
+function maiFixture($test, int $count = 2): array
+{
+    $f = vsaFixture(false, 'monday');
+    $directory = realpath(sys_get_temp_dir()).'/fictional-activity-'.bin2hex(random_bytes(12));
+    mkdir($directory, 0700);
+    $test->activityDirectories[] = $directory;
+    $contexts = $keys = $rows = $requests = [];
+    for ($i = 0; $i < $count; $i++) {
+        $context = $f['context'];
+        $context['role'] = MondayActivityCatalog::ROLE;
+        $context['whole_owner'] = 'unknown';
+        $context['review_flags'] = ['source_activity_review_required', 'migration_pending_review', 'whole_owner_unclassified'];
+        $context['metadata']['id'] = 'fictional-event-'.$i;
+        $uuid = (string) Str::uuid();
+        $contexts[] = ['request_key' => $uuid, 'context' => $context];
+        $requests[] = $uuid;
+        $keys[] = MondayActivityCatalog::key('2200', $context['metadata']['id']);
+        $rows[] = [...$context['metadata'], 'data' => $f['payload']['data']];
+    }
+    $shard = $directory.'/activity-1111111111111111.json';
+    file_put_contents($shard, json_encode(['version' => 1, 'events' => $contexts], JSON_THROW_ON_ERROR));
+    chmod($shard, 0600);
+    $manifest = ['version' => 1, 'approved' => true, 'installation_id' => 'fictional-source-activity', 'boundary' => $f['boundary'], 'provider' => 'monday', 'account_id' => '8800',
+        'api_version' => '2026-10', 'code_revision' => $f['batch']['code_revision'], 'mapping_revision' => $f['batch']['mapping_revision'], 'plan_revision' => $f['batch']['plan_revision'],
+        'batch_key' => $f['batch']['id'], 'identity_mapping_id' => $f['identity_map'], 'total' => $count,
+        'shards' => [['file' => basename($shard), 'sha256' => hash_file('sha256', $shard), 'board_id' => '2200', 'item_id' => '2001',
+            'from' => '2025-01-01T00:00:00Z', 'to' => '2026-01-01T00:00:00Z', 'page' => 1, 'limit' => 100, 'board_mapping_id' => $f['board_map'], 'event_keys' => $keys, 'request_keys' => $requests]]];
+    $path = $directory.'/catalog.json';
+    file_put_contents($path, json_encode($manifest, JSON_THROW_ON_ERROR));
+    chmod($path, 0600);
+    config(['vault.monday_activity_catalog_file' => $path, 'vault.monday_activity_catalog_sha256' => hash_file('sha256', $path), 'vault.monday_token_file' => $directory.'/token.json']);
+    $token = 'fictional-not-a-source-token-123456';
+    app(MondayToken::class)->configure('fictional-source-activity', $token, $token);
+    MondayActivityRegistration::register();
+    $client = new class($rows)
+    {
+        public int $calls = 0;
+
+        public ?Closure $during = null;
+
+        public ?string $failure = null;
+
+        public array $items = ['2001'];
+
+        public bool $archived = false;
+
+        public function __construct(public array $rows) {}
+
+        public function query(string $query, array $variables, int $limit): array
+        {
+            expect($query)->toContain('query BaseCrmVaultActivityPage', 'activity_logs', ' data ')
+                ->and($variables)->toBe(['boards' => ['2200'], 'items' => $this->items, 'from' => '2025-01-01T00:00:00Z', 'to' => '2026-01-01T00:00:00Z', 'page' => 1, 'limit' => 100])
+                ->and($limit)->toBe(1048576)->and(config('services.monday.token'))->toBe('fictional-not-a-source-token-123456');
+            $this->calls++;
+            if ($this->during) {
+                ($this->during)($this);
+            }
+
+            if ($this->archived && ! str_contains($query, 'boards(ids:$boards,limit:1,state:all)')) {
+                return ['ok' => true, 'data' => ['me' => ['account' => ['id' => '8800']], 'version' => ['value' => '2026-10'], 'boards' => []]];
+            }
+
+            return $this->failure ? ['ok' => false, 'error' => $this->failure] : ['ok' => true, 'data' => ['me' => ['account' => ['id' => '8800']], 'version' => ['value' => '2026-10'], 'boards' => [['id' => '2200', 'activity_logs' => $this->rows]]]];
+        }
+    };
+    app()->instance(ReadOnlyClient::class, $client);
+
+    return [...$f, 'directory' => $directory, 'manifest' => $manifest, 'contexts' => $contexts, 'rows' => $rows, 'client' => $client];
+}
+
+function maiRequest(array $f, string $key): Request
+{
+    $request = clone $f['request'];
+    $request->headers->set('Content-Type', 'application/json');
+    $request->setJson(new InputBag(['request_key' => $key]));
+
+    return $request;
+}
+
+it('activity import retains a real bounded page encrypted under unknown pending custody and replays without refetch', function () {
+    $f = maiFixture($this);
+    $before = [Lead::count(), Activity::count(), UnlockGrant::sole()->getAttributes()];
+    $key = (string) Str::uuid();
+    $import = app(MondayActivityImport::class);
+    expect($import->status($f['request']))->toMatchArray(['total' => 2, 'accepted' => 0, 'pending' => 2, 'blocked' => 0, 'minimum_remaining_seconds' => 45, 'maximum_per_request' => 100]);
+    $result = $import->next(maiRequest($f, $key));
+    expect($result)->toMatchArray(['state' => 'verified', 'accepted' => 2, 'pending' => 0, 'blocked' => 0, 'pending_request_key' => null, 'accepted_in_request' => 2, 'replayed' => false]);
+    expect($f['client']->calls)->toBe(2)->and(Item::count())->toBe(2)->and(Access::items($f['user'])->count())->toBe(0);
+    foreach ($f['contexts'] as $entry) {
+        $stored = app(SourceEvents::class)->entry($f['request'], $f['boundary'], $f['batch']['id'], $f['identity_map'], $f['board_map'], $entry['context']);
+        expect($stored['originals']['data'])->toBe($f['payload']['data'])->and($stored['context']['whole_owner'])->toBe('unknown');
+    }
+    expect($import->next(maiRequest($f, $key)))->toMatchArray(['replayed' => true, 'accepted' => 2]);
+    expect($f['client']->calls)->toBe(2)->and([Lead::count(), Activity::count(), UnlockGrant::sole()->getAttributes()])->toBe($before)
+        ->and(file_get_contents($f['directory'].'/activity-progress-'.config('vault.monday_activity_catalog_sha256').'.json'))->not->toContain('FICTIONAL-SECRET-EVENT', '12345678901234567890', 'ciphertext');
+    expect(app(SourceEventReviews::class)->listing($f['request'])['items'])->toHaveCount(2);
+});
+
+it('activity import preserves pending UUID on a transport error and resumes the same page', function () {
+    $f = maiFixture($this, 1);
+    $f['client']->failure = 'network_error';
+    $key = (string) Str::uuid();
+    $import = app(MondayActivityImport::class);
+    expect(fn () => $import->next(maiRequest($f, $key)))->toThrow(MondaySourceFailure::class);
+    expect($import->status($f['request']))->toMatchArray(['accepted' => 0, 'pending_request_key' => $key]);
+    $f['client']->failure = null;
+    expect($import->next(maiRequest($f, $key)))->toMatchArray(['state' => 'verified', 'accepted' => 1]);
+    expect(Item::count())->toBe(1)->and($f['client']->calls)->toBe(3);
+});
+
+it('activity import refuses changed source strings between full reads without a native note', function () {
+    $f = maiFixture($this, 1);
+    $f['client']->during = function ($client) {
+        if ($client->calls === 2) {
+            $client->rows[0]['data'] .= 'changed';
+        }
+    };
+    $result = app(MondayActivityImport::class)->next(maiRequest($f, (string) Str::uuid()));
+    expect($result)->toMatchArray(['state' => 'review_required', 'accepted' => 0, 'blocked' => 1, 'blocked_reason' => 'source_changed'])
+        ->and(Item::count())->toBe(0);
+});
+
+it('activity import marks recognized prohibited and oversized originals pending without claiming retention', function () {
+    $f = maiFixture($this);
+    $f['client']->rows[0]['data'] = '{"cvv":"fictional-prohibited"}';
+    $f['client']->rows[1]['data'] = str_repeat('fictional ', 50000);
+    $result = app(MondayActivityImport::class)->next(maiRequest($f, (string) Str::uuid()));
+    expect($result)->toMatchArray(['state' => 'review_required', 'accepted' => 0, 'pending' => 0, 'blocked' => 2])
+        ->and(Item::count())->toBe(0)->and(Mapping::where('entity_type', 'activity-event')->count())->toBe(0);
+});
+
+it('activity import reconciles a committed lost acknowledgement from canonical notes before another source read', function () {
+    $f = maiFixture($this, 1);
+    $key = (string) Str::uuid();
+    $import = app(MondayActivityImport::class);
+    Event::listen(TransactionCommitted::class, function ($event) {
+        if ($event->connection->transactionLevel() === 0 && Item::count() === 1) {
+            throw new RuntimeException('fictional lost acknowledgement');
+        }
+    });
+    try {
+        expect(fn () => $import->next(maiRequest($f, $key)))->toThrow(HttpException::class);
+    } finally {
+        Event::forget(TransactionCommitted::class);
+    }
+    expect(Item::count())->toBe(1)->and($import->status($f['request'])['accepted'])->toBe(1);
+    $result = $import->next(maiRequest($f, $key));
+    expect($result)->toMatchArray(['state' => 'verified', 'accepted' => 1])->and(Item::count())->toBe(1)->and($f['client']->calls)->toBe(2);
+});
+
+it('activity import stops at45seconds before any source request and refuses late source expiry', function () {
+    $f = maiFixture($this, 1);
+    $expiry = UnlockGrant::sole()->expires_at;
+    $key = (string) Str::uuid();
+    $this->travelTo($expiry->subSeconds(45));
+    expect(fn () => app(MondayActivityImport::class)->next(maiRequest($f, $key)))->toThrow(HttpException::class);
+    expect($f['client']->calls)->toBe(0)->and(Item::count())->toBe(0);
+    $this->travelBack();
+    $f['client']->during = fn () => $this->travelTo($expiry);
+    expect(fn () => app(MondayActivityImport::class)->next(maiRequest($f, $key)))->toThrow(HttpException::class);
+    expect($f['client']->calls)->toBe(1)->and(Item::count())->toBe(0);
+});
+
+it('activity import retains100 notes in one bounded page under the same grant', function () {
+    $f = maiFixture($this, 100);
+    $started = microtime(true);
+    $grant = UnlockGrant::sole()->getAttributes();
+    $r = app(MondayActivityImport::class)->next(maiRequest($f, (string) Str::uuid()));
+    expect($r)->toMatchArray(['state' => 'verified', 'accepted' => 100, 'accepted_in_request' => 100, 'pending' => 0, 'blocked' => 0])
+        ->and(Item::count())->toBe(100)->and($f['client']->calls)->toBe(2)
+        ->and(UnlockGrant::sole()->getAttributes())->toBe($grant)->and(Access::items($f['user'])->count())->toBe(0);
+    fwrite(STDOUT, json_encode(['fictional_100_note_seconds' => round(microtime(true) - $started, 3), 'peak_MiB' => round(memory_get_peak_usage(true) / 1048576, 1)]).PHP_EOL);
+});
+
+it('activity import rolls back only the late note when the original grant expires during a page', function () {
+    $f = maiFixture($this);
+    $expiry = UnlockGrant::sole()->expires_at;
+    $dispatcher = Item::getEventDispatcher();
+    Item::setEventDispatcher(clone $dispatcher);
+    Item::created(function () use ($expiry) {
+        if (Item::count() === 2) {
+            $this->travelTo($expiry);
+        }
+    });
+    try {
+        expect(fn () => app(MondayActivityImport::class)->next(maiRequest($f, (string) Str::uuid())))->toThrow(HttpException::class);
+    } finally {
+        Item::setEventDispatcher($dispatcher);
+    }
+    expect(Item::count())->toBe(1)->and(Mapping::where('entity_type', 'activity-event')->count())->toBe(1)
+        ->and(Operation::where('result_target_type', SourceEvents::TARGET_TYPE)->count())->toBe(1);
+    $state = json_decode(file_get_contents($f['directory'].'/activity-progress-'.config('vault.monday_activity_catalog_sha256').'.json'), true);
+    expect(count($state['events']))->toBe(1)->and(array_values($state['jobs'])[0]['state'])->toBe('running');
+});
+
+it('activity import refuses missing context permission before any source read', function () {
+    $f = maiFixture($this, 1);
+    Gate::before(fn ($user, $ability, $arguments) => ($arguments[0] ?? null) instanceof Lead ? false : null);
+    expect(fn () => app(MondayActivityImport::class)->next(maiRequest($f, (string) Str::uuid())))->toThrow(AuthorizationException::class);
+    expect($f['client']->calls)->toBe(0)->and(Item::count())->toBe(0);
+});
+
+it('activity import refuses catalog tampering and free caller selectors before source data', function () {
+    $f = maiFixture($this, 1);
+    $request = maiRequest($f, (string) Str::uuid());
+    $request->json()->set('source_id', 'unselected');
+    expect(fn () => app(MondayActivityImport::class)->next($request))->toThrow(HttpException::class);
+    config(['vault.monday_activity_catalog_sha256' => str_repeat('0', 64)]);
+    expect(fn () => app(MondayActivityImport::class)->next(maiRequest($f, (string) Str::uuid())))->toThrow(HttpException::class);
+    expect(Item::count())->toBe(0)->and($f['client']->calls)->toBe(0);
+});
+
+it('activity import does not adopt corrupted encrypted targets on acknowledged replay', function () {
+    $f = maiFixture($this, 1);
+    $key = (string) Str::uuid();
+    $import = app(MondayActivityImport::class);
+    $import->next(maiRequest($f, $key));
+    DB::table('vault_items')->update(['encrypted_payload' => 'fictional-corruption']);
+    expect(fn () => $import->next(maiRequest($f, $key)))->toThrow(HttpException::class);
+    expect(Item::count())->toBe(1)->and($f['client']->calls)->toBe(2);
+});
+
+it('activity import snapshot returns only fresh bound grant metadata without UI challenge queries', function () {
+    $f = vsaFixture();
+    $before = UnlockGrant::sole()->getAttributes();
+    $challengeQueries = 0;
+    DB::listen(function ($query) use (&$challengeQueries) {
+        if (str_contains($query->sql, 'vault_challenges')) {
+            $challengeQueries++;
+        }
+    });
+    $proof = app(Unlocks::class)->importGrantSnapshot($f['request']);
+    expect(array_keys($proof))->toBe(['actor', 'session', 'grant', 'fingerprint', 'issued', 'expires'])
+        ->and($proof['actor'])->toBe((string) $f['user']->id)->and($proof['grant'])->toBe($before['id'])
+        ->and($challengeQueries)->toBe(0)->and(UnlockGrant::sole()->getAttributes())->toBe($before);
+    expect(ImportWindow::require($f['request'])->expiresAt->toISOString())->toBe($proof['expires']);
+});
+
+it('activity import snapshot rejects fresh role member riddle and mode revocation without cached authority', function (string $change) {
+    $f = vsaFixture();
+    ImportWindow::require($f['request']);
+    if ($change === 'role') {
+        $ids = Permission::where('name', 'vault.read')->pluck('id');
+        DB::table('model_has_permissions')->where('model_type', $f['user']->getMorphClass())->where('model_id', $f['user']->id)->whereIn('permission_id', $ids)->delete();
+        DB::table('role_has_permissions')->whereIn('role_id', $f['user']->roles->pluck('id'))->whereIn('permission_id', $ids)->delete();
+        app(PermissionRegistrar::class)->forgetCachedPermissions();
+    } elseif ($change === 'member') {
+        $member = Enrollment::member($f['user']);
+        $member->update(['factor_generation' => $member->factor_generation + 1]);
+    } elseif ($change === 'riddle') {
+        app(Riddle::class)->configure(Enrollment::installation(), 'Fictional new question?', 'Fictional replacement phrase', 'Fictional replacement phrase');
+    } else {
+        config(['vault.auth_mode' => 'password_email_totp']);
+    }
+    expect(fn () => ImportWindow::require($f['request']))->toThrow(HttpException::class);
+})->with(['role', 'member', 'riddle', 'mode']);
+
+it('activity import snapshot refuses replacement same-session and changed-deadline grants for an existing request', function (bool $replace) {
+    $f = vsaFixture();
+    $captured = ImportWindow::require($f['request']);
+    $grant = UnlockGrant::sole();
+    $attributes = $grant->getAttributes();
+    $issued = now()->toImmutable();
+    if ($replace) {
+        $grant->delete();
+        $attributes['id'] = (string) Str::uuid();
+    }
+    $attributes['issued_at'] = $issued;
+    $attributes['expires_at'] = $issued->addSeconds(300);
+    if ($replace) {
+        UnlockGrant::create($attributes);
+    } else {
+        DB::table('vault_unlocks')->where('id', $grant->id)->update(['issued_at' => $issued, 'expires_at' => $issued->addSeconds(300)]);
+    }
+    // This is a genuinely valid new snapshot, but the old HTTP operation cannot adopt it.
+    $fresh = app(Unlocks::class)->importGrantSnapshot($f['request']);
+    expect($fresh['expires'])->not->toBe($captured->expiresAt->toISOString());
+    expect(fn () => ImportWindow::require($f['request']))->toThrow(HttpException::class);
+})->with(['replacement ID' => true, 'same ID new deadline' => false]);
+
+it('activity import snapshot refuses exact expiry', function () {
+    $f = vsaFixture();
+    $expiry = UnlockGrant::sole()->expires_at;
+    $this->travelTo($expiry);
+    expect(fn () => app(Unlocks::class)->importGrantSnapshot($f['request']))->toThrow(HttpException::class);
+    expect(UnlockGrant::count())->toBe(0);
+});
+
+it('activity import snapshot refuses a malformed lifetime rather than extending an unlock', function () {
+    $f = vsaFixture();
+    // The real schema already forbids this durable state. Project a corrupt retrieved
+    // model in RAM to exercise the internal proof's independent lifetime guard.
+    Event::listen('eloquent.retrieved: '.UnlockGrant::class, static function (UnlockGrant $grant): void {
+        $grant->expires_at = $grant->issued_at->addSeconds(301);
+    });
+    expect(fn () => app(Unlocks::class)->importGrantSnapshot($f['request']))->toThrow(HttpException::class);
+    expect(UnlockGrant::count())->toBe(0)->and(Item::count())->toBe(0);
+});
+
+function maiOverlap(array $f): array
+{
+    $proof = ['board_id' => '2200', 'item_id' => '2002', 'mapping_id' => null,
+        'evidence' => [['report_sha256' => str_repeat('e', 64), 'selector_index' => 1, 'page' => 1]]];
+    $f['contexts'][0]['context']['evidence']['provider_matches'][] = $proof;
+    $third = $f['contexts'][0];
+    $third['request_key'] = (string) Str::uuid();
+    $third['context']['metadata']['id'] = 'fictional-event-2';
+    $third['context']['evidence']['provider_matches'] = [$proof];
+    $second = [$f['contexts'][0], $third];
+    $firstPath = $f['directory'].'/'.$f['manifest']['shards'][0]['file'];
+    file_put_contents($firstPath, json_encode(['version' => 1, 'events' => $f['contexts']], JSON_THROW_ON_ERROR));
+    $secondPath = $f['directory'].'/activity-2222222222222222.json';
+    file_put_contents($secondPath, json_encode(['version' => 1, 'events' => $second], JSON_THROW_ON_ERROR));
+    chmod($secondPath, 0600);
+    $f['manifest']['shards'][0]['sha256'] = hash_file('sha256', $firstPath);
+    $f['manifest']['shards'][] = [...$f['manifest']['shards'][0], 'file' => basename($secondPath), 'sha256' => hash_file('sha256', $secondPath), 'item_id' => '2002',
+        'event_keys' => [MondayActivityCatalog::key('2200', 'fictional-event-0'), MondayActivityCatalog::key('2200', 'fictional-event-2')],
+        'request_keys' => array_column($second, 'request_key')];
+    $f['manifest']['total'] = 3;
+    $path = $f['directory'].'/catalog.json';
+    file_put_contents($path, json_encode($f['manifest'], JSON_THROW_ON_ERROR));
+    config(['vault.monday_activity_catalog_sha256' => hash_file('sha256', $path)]);
+
+    return [...$f, 'second' => $second];
+}
+
+it('activity import retains a shared provider-match event once while checking both complete selector pages', function () {
+    $f = maiOverlap(maiFixture($this));
+    $import = app(MondayActivityImport::class);
+    $grant = UnlockGrant::sole()->getAttributes();
+    $first = $import->next(maiRequest($f, (string) Str::uuid()));
+    expect($first['total'])->toBe(3)->and($first['accepted'])->toBe(2)->and($first['pending'])->toBe(1);
+    $f['client']->items = ['2002'];
+    $f['client']->rows = array_map(fn ($entry) => [...$entry['context']['metadata'], 'data' => $f['payload']['data']], $f['second']);
+    $second = $import->next(maiRequest($f, (string) Str::uuid()));
+    expect($second['accepted'])->toBe(3)->and($second['pending'])->toBe(0)->and($f['client']->calls)->toBe(4)
+        ->and(Item::count())->toBe(3)->and(Mapping::where('entity_type', 'activity-event')->count())->toBe(3)
+        ->and(Operation::where('result_target_type', SourceEvents::TARGET_TYPE)->count())->toBe(3)
+        ->and(UnlockGrant::sole()->getAttributes())->toBe($grant);
+    $shared = app(SourceEvents::class)->entry($f['request'], $f['boundary'], $f['batch']['id'], $f['identity_map'], $f['board_map'], $f['contexts'][0]['context']);
+    expect($shared['originals']['data'])->toBe($f['payload']['data'])->and($shared['context']['evidence']['provider_matches'])->toHaveCount(2);
+});
+
+it('activity import refuses conflicting canonical UUIDs for an overlapping selector before source data', function () {
+    $f = maiOverlap(maiFixture($this));
+    $f['manifest']['shards'][1]['request_keys'][0] = (string) Str::uuid();
+    $path = $f['directory'].'/catalog.json';
+    file_put_contents($path, json_encode($f['manifest'], JSON_THROW_ON_ERROR));
+    config(['vault.monday_activity_catalog_sha256' => hash_file('sha256', $path)]);
+    expect(fn () => app(MondayActivityImport::class)->next(maiRequest($f, (string) Str::uuid())))->toThrow(HttpException::class);
+    expect(Item::count())->toBe(0)->and($f['client']->calls)->toBe(0);
+});
+
+it('activity import refuses contradictory shared context rather than weakening membership or refetching', function () {
+    $f = maiOverlap(maiFixture($this));
+    $f['second'][0]['context']['metadata']['event'] = 'different_event';
+    $path = $f['directory'].'/'.$f['manifest']['shards'][1]['file'];
+    file_put_contents($path, json_encode(['version' => 1, 'events' => $f['second']], JSON_THROW_ON_ERROR));
+    $f['manifest']['shards'][1]['sha256'] = hash_file('sha256', $path);
+    $catalog = $f['directory'].'/catalog.json';
+    file_put_contents($catalog, json_encode($f['manifest'], JSON_THROW_ON_ERROR));
+    config(['vault.monday_activity_catalog_sha256' => hash_file('sha256', $catalog)]);
+    $import = app(MondayActivityImport::class);
+    $import->next(maiRequest($f, (string) Str::uuid()));
+    expect(fn () => $import->next(maiRequest($f, (string) Str::uuid())))->toThrow(HttpException::class);
+    expect(Item::count())->toBe(2)->and($f['client']->calls)->toBe(2);
+});
+
+it('activity import refuses changed shared originals before retaining new events from an overlapping page', function () {
+    $f = maiOverlap(maiFixture($this));
+    $import = app(MondayActivityImport::class);
+    $import->next(maiRequest($f, (string) Str::uuid()));
+    $f['client']->items = ['2002'];
+    $f['client']->rows = array_map(fn ($entry) => [...$entry['context']['metadata'], 'data' => $f['payload']['data']], $f['second']);
+    // Both later reads agree with each other, but not with the already retained original.
+    $f['client']->rows[0]['data'] = 'Fictional changed complete scalar';
+    $result = $import->next(maiRequest($f, (string) Str::uuid()));
+    expect($result['state'])->toBe('review_required')->and($result['blocked_reason'])->toBe('source_changed')
+        ->and($result['accepted'])->toBe(2)->and($result['blocked'])->toBe(1)->and($result['pending'])->toBe(0)
+        ->and(Item::count())->toBe(2)->and($f['client']->calls)->toBe(4)
+        ->and(Mapping::where('entity_type', 'activity-event')->where('entity_id', 'fictional-event-2')->exists())->toBeFalse();
+    $shared = app(SourceEvents::class)->entry($f['request'], $f['boundary'], $f['batch']['id'], $f['identity_map'], $f['board_map'], $f['contexts'][0]['context']);
+    expect($shared['originals']['data'])->toBe($f['payload']['data']);
+});
+
+it('activity import includes an exact archived board through the approved all-state singleton query', function () {
+    $f = maiFixture($this, 1);
+    $f['client']->archived = true;
+    $result = app(MondayActivityImport::class)->next(maiRequest($f, (string) Str::uuid()));
+    // The fixture API omits this known board unless state:all is explicit. Its fake
+    // transport separately asserts exact catalog board/item IDs, window and limit.
+    expect($result['state'])->toBe('verified')->and($result['accepted'])->toBe(1)
+        ->and($result['blocked'])->toBe(0)->and($f['client']->calls)->toBe(2)->and(Item::count())->toBe(1);
+});

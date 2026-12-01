@@ -92,6 +92,31 @@ class Unlocks
         }
     }
 
+    /**
+     * @internal Fresh metadata proof for ImportWindow only; no UI/challenge fields or cached authority.
+     *
+     * @return array{actor:string,session:string,grant:string,fingerprint:string,issued:string,expires:string}
+     */
+    public function importGrantSnapshot(Request $request): array
+    {
+        $user = $this->actor($request);
+        $session = self::sessionHash($request);
+        $member = Enrollment::member($user);
+        $grants = UnlockGrant::where('installation_id', Enrollment::installation())->where('user_id', $user->id)
+            ->where('session_hash', $session)->limit(2)->get();
+        $grant = $grants->count() === 1 ? $grants->sole() : null;
+        if (! $member || ! $grant || ! $this->valid($member, $user, $grant)
+            || ! $grant->issued_at->lessThanOrEqualTo(now())
+            || ! $grant->expires_at->equalTo($grant->issued_at->addSeconds(self::LIFETIME_SECONDS))
+            || ! $grant->expires_at->isFuture()) {
+            $this->grants($request, $user)->delete();
+            abort(423, __('The vault is locked. Complete vault authentication again.'));
+        }
+
+        return ['actor' => (string) $user->id, 'session' => $session, 'grant' => $grant->id, 'fingerprint' => $grant->credential_fingerprint,
+            'issued' => $grant->issued_at->toISOString(), 'expires' => $grant->expires_at->toISOString()];
+    }
+
     /** @return array{grant_id:string,expires_at:CarbonImmutable,member:Member,fingerprint:string} */
     public function administrativeProof(Request $request): array
     {

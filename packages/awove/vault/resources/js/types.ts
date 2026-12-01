@@ -76,6 +76,7 @@ export interface InitialData extends Options {
     monday_import?: boolean;
     monday_workdocs?: boolean;
     source_history?: boolean;
+    monday_activity_import?: boolean;
 }
 export interface AuthStatus {
     auth_mode?: "password_email_totp" | "email_riddle";

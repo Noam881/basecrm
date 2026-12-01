@@ -11,6 +11,8 @@ return [
     'monday_token_file' => env('VAULT_MONDAY_TOKEN_FILE'),
     'monday_plan_file' => env('VAULT_MONDAY_PLAN_FILE'),
     'monday_plan_sha256' => env('VAULT_MONDAY_PLAN_SHA256'),
+    'monday_activity_catalog_file' => env('VAULT_MONDAY_ACTIVITY_CATALOG_FILE'),
+    'monday_activity_catalog_sha256' => env('VAULT_MONDAY_ACTIVITY_CATALOG_SHA256'),
     'monday_workdoc_plan_file' => env('VAULT_MONDAY_WORKDOC_PLAN_FILE'),
     'monday_workdoc_plan_sha256' => env('VAULT_MONDAY_WORKDOC_PLAN_SHA256'),
 ];
