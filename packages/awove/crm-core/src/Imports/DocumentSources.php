@@ -23,7 +23,16 @@ final class DocumentSources
         abort_unless($policy !== null, 403, 'This source is not authorized for ordinary document storage.');
         abort_unless(! $policy instanceof GeneratedDocumentSourcePolicy || $source->data['kind'] === 'generated-document', 403, 'Use the generated document writer.');
         abort_unless($source->isBoardDiscussion() === ($policy instanceof BoardDiscussionSourcePolicy), 403, 'Board discussion ownership is not registered.');
+        abort_unless($source->isSourceActivity() === ($policy instanceof SourceActivitySourcePolicy), 403, 'Source activity custody is not registered.');
         $policy->authorize($actor, $batch, $identity, $sourceItem, $source);
+    }
+
+    public function authorizeSourceActivity($actor, Batch $batch, Mapping $identity, Mapping $sourceBoard, DocumentSource $source, SourceActivityOriginals $originals): void
+    {
+        $this->authorize($actor, $batch, $identity, $sourceBoard, $source);
+        $policy = $this->policies[$batch->provider.':'.$source->data['role']] ?? null;
+        abort_unless($source->isSourceActivity() && $policy instanceof SourceActivitySourcePolicy, 403, 'Source activity custody is not registered.');
+        $policy->authorizeActivity($actor, $batch, $identity, $sourceBoard, $source, $originals);
     }
 
     public function authorizeBoardDiscussion($actor, Batch $batch, Mapping $identity, Mapping $sourceBoard, DocumentSource $source, #[\SensitiveParameter] array $payload): void

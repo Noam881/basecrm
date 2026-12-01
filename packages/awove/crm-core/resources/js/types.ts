@@ -39,7 +39,7 @@ export interface IdentityDocument {
     uploaded_by: { id: number; name: string } | null;
     download_url: string;
     source?: {
-        author: { name: string | null };
+        author: { name: string | null; source_id?: string | null };
         source_created_at: string | null;
         source_updated_at: string | null;
         kind:
@@ -50,6 +50,7 @@ export interface IdentityDocument {
             | "generated-reference"
             | "generated-history"
             | "generated-document"
+            | "generated-source-activity"
             | "generated-board-discussion"
             | "board-discussion-attachment";
         board_id?: string;
@@ -61,6 +62,11 @@ export interface IdentityDocument {
         reply_id?: string | null;
         review_flags?: string[];
         source_id?: string;
+        event_code?: string;
+        entity_code?: string;
+        source_timestamp_ticks?: string;
+        provider_match_count?: number;
+        unresolved_reference_count?: number;
         source_kind?: "workdoc" | "item-description";
         access_scope?: "profile" | "import-review";
         context: {

@@ -13,7 +13,7 @@ final readonly class DocumentSource
     /** The journal's legacy column is a Mapping FK; board sources never masquerade as Item metadata. */
     public function contextMappingId(): int
     {
-        return $this->data[$this->isBoardDiscussion() ? 'source_board_mapping_id' : 'source_item_mapping_id'];
+        return $this->data[$this->usesBoardContext() ? 'source_board_mapping_id' : 'source_item_mapping_id'];
     }
 
     public function isBoardDiscussion(): bool
@@ -21,8 +21,21 @@ final readonly class DocumentSource
         return in_array($this->data['kind'], ['generated-board-discussion', 'board-discussion-attachment'], true);
     }
 
-    public static function from(array $input): self
+    public function isSourceActivity(): bool
     {
+        return $this->data['kind'] === 'generated-source-activity';
+    }
+
+    public function usesBoardContext(): bool
+    {
+        return $this->isBoardDiscussion() || $this->isSourceActivity();
+    }
+
+    public static function from(#[\SensitiveParameter] array $input): self
+    {
+        if (($input['kind'] ?? null) === 'generated-source-activity') {
+            return new self(SourceActivitySource::validate($input));
+        }
         if (in_array($input['kind'] ?? null, ['generated-board-discussion', 'board-discussion-attachment'], true)) {
             return new self(BoardDiscussionSource::validate($input));
         }

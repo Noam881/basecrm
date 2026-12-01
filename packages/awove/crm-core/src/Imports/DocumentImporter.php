@@ -7,6 +7,7 @@ use Awove\Core\Models\Company;
 use Awove\Core\Models\Contact;
 use Awove\Core\Models\Document;
 use Awove\Core\Models\Lead;
+use Awove\Core\Modules;
 use Awove\Core\Services\Documents;
 use Carbon\CarbonImmutable;
 use Illuminate\Auth\Access\AuthorizationException;
@@ -24,7 +25,7 @@ class DocumentImporter
     public function __construct(private Ledger $ledger, private Documents $documents, private DocumentSources $sources, private DocumentTransferStorage $storage) {}
 
     /** Future owning adapters must call this before fetching bytes, with no SQL transaction held. */
-    public function authorizeSource($actor, string $boundary, string $batchId, int $identityMappingId, array $source): void
+    public function authorizeSource($actor, string $boundary, string $batchId, int $identityMappingId, #[\SensitiveParameter] array $source): void
     {
         $this->outsideTransaction();
         $source = DocumentSource::from($source);
@@ -32,14 +33,14 @@ class DocumentImporter
     }
 
     /** No target ID, path, checksum, fingerprint or successful outcome is accepted from a caller. */
-    public function import($actor, string $boundary, string $batchId, int $identityMappingId, string $requestKey, array $source, UploadedFile $file): array
+    public function import($actor, string $boundary, string $batchId, int $identityMappingId, string $requestKey, #[\SensitiveParameter] array $source, UploadedFile $file): array
     {
-        abort_if(in_array($source['kind'] ?? null, ['generated-reference', 'generated-history', 'generated-document', 'generated-board-discussion'], true), 422, 'Use the generated reference writer.');
+        abort_if(in_array($source['kind'] ?? null, ['generated-reference', 'generated-history', 'generated-document', 'generated-board-discussion', 'generated-source-activity'], true), 422, 'Use the generated reference writer.');
 
         return $this->importFile($actor, $boundary, $batchId, $identityMappingId, $requestKey, $source, $file);
     }
 
-    public function importReference($actor, string $boundary, string $batchId, int $identityMappingId, string $requestKey, array $source, array $payload): array
+    public function importReference($actor, string $boundary, string $batchId, int $identityMappingId, string $requestKey, #[\SensitiveParameter] array $source, #[\SensitiveParameter] array $payload): array
     {
         $this->outsideTransaction();
         $source = DocumentSource::from($source);
@@ -66,7 +67,7 @@ class DocumentImporter
     }
 
     /** Genuine update/reply content on a policy-approved internal Company, without inventing a Lead or source column. */
-    public function importGeneratedHistory($actor, string $boundary, string $batchId, int $identityMappingId, string $requestKey, array $source, array $payload): array
+    public function importGeneratedHistory($actor, string $boundary, string $batchId, int $identityMappingId, string $requestKey, #[\SensitiveParameter] array $source, #[\SensitiveParameter] array $payload): array
     {
         $this->outsideTransaction();
         $source = DocumentSource::from($source);
@@ -95,6 +96,31 @@ class DocumentImporter
         } finally {
             abort_unless($intake->close(), 503, 'Encrypted import intake cleanup requires review.');
         }
+    }
+
+    /** One exact activity-event original under approved internal review custody, never a CRM action. */
+    public function importSourceActivity($actor, string $boundary, string $batchId, int $identityMappingId, string $requestKey, #[\SensitiveParameter] array $source, #[\SensitiveParameter] array $payload): array
+    {
+        $this->outsideTransaction();
+        $source = DocumentSource::from($source);
+        abort_unless($source->isSourceActivity(), 422, 'A source activity original is required.');
+        $originals = SourceActivityOriginals::from($payload);
+        abort_unless($originals->metadata() === $source->data['metadata'], 422, 'Original source activity metadata changed.');
+        $data = $source->data;
+        $data['activity_digest'] = $this->digest('source-activity-content', [array_diff_key($data, ['activity_digest' => true]), $originals->original()]);
+        $source = DocumentSource::from($data);
+        $context = DB::transaction(function () use ($actor, $boundary, $batchId, $identityMappingId, $source, $originals): array {
+            $context = $this->context($actor, $boundary, $batchId, $identityMappingId, $source);
+            $this->sources->authorizeSourceActivity($context['actor'], $context['batch'], $context['identity_mapping'], $context['source_item'], $source, $originals);
+            $this->context($actor, $boundary, $batchId, $identityMappingId, $source);
+
+            return $context;
+        });
+        $bytes = SourceActivityOriginals::EXPORT_HEADER.json_encode($this->activityExport($context['batch'], $source, $originals),
+            JSON_THROW_ON_ERROR | JSON_HEX_TAG | JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)."\n";
+        abort_unless(strlen($bytes) <= 3145728, 422, 'Generated source activity is too large.');
+
+        return $this->importGenerated($actor, $boundary, $batchId, $identityMappingId, $requestKey, $source, 'Source activity - import review.txt', $bytes);
     }
 
     /** Genuine board threads remain restricted review Documents, never customer/Item activity. */
@@ -153,7 +179,7 @@ class DocumentImporter
             $source->data['access_scope'] === 'import-review' ? 'Unclassified source document - review required.txt' : 'Original source document export.txt', $bytes);
     }
 
-    private function importFile($actor, string $boundary, string $batchId, int $identityMappingId, string $requestKey, array $source, UploadedFile $file): array
+    private function importFile($actor, string $boundary, string $batchId, int $identityMappingId, string $requestKey, #[\SensitiveParameter] array $source, UploadedFile $file): array
     {
         $this->outsideTransaction();
         $source = DocumentSource::from($source);
@@ -180,9 +206,12 @@ class DocumentImporter
 
                     return $this->result($receipt, $retained, false);
                 }
-                $receipt = $this->ledger->claim($user, $boundary, $batchId, $sourceIdentity, ['request_key' => $requestKey, 'revision' => 1,
+                $claim = ['request_key' => $requestKey, 'revision' => 1,
                     'source_fingerprint' => $fingerprint, 'target_fingerprint' => $retained ? $this->fingerprint($retained->document_id, $retained) : null,
-                    'previous_receipt_id' => null]);
+                    'previous_receipt_id' => null];
+                $receipt = $source->isSourceActivity()
+                    ? app(SourceActivityLedger::class)->claim($user, $boundary, $batchId, $this->activityIdentity($context['batch'], $source), 'core.document', $claim)
+                    : $this->ledger->claim($user, $boundary, $batchId, $sourceIdentity, $claim);
                 if ($receipt['state'] !== 'claimed' || $prior !== null) {
                     $transfer = $retained ?? (isset($receipt['id']) ? DocumentTransfer::where('operation_id', $receipt['id'])->first() : null);
                     if ($receipt['state'] === 'verified' && $transfer !== null) {
@@ -221,6 +250,9 @@ class DocumentImporter
                 $this->verifyReceipt($transfer, $document);
                 $this->documents->verifyStored($document);
                 $this->locked($actor, $transfer->id, false);
+                if ($transfer->sourceContext()->isSourceActivity()) {
+                    $this->authorizeRead($actor, $document);
+                }
                 abort_unless($operation->reservation_expires_at->greaterThan(now()), 409, 'Document import reservation expired.');
 
                 return $this->result($receipt, $transfer, false);
@@ -302,7 +334,15 @@ class DocumentImporter
 
             return;
         }
+        if ($transfer->sourceContext()->isSourceActivity()) {
+            $this->activityActor($actor);
+        }
         $this->verifyReceipt($transfer, $document);
+        if ($transfer->sourceContext()->isSourceActivity()) {
+            $this->authorizeActivityRead($actor, $document, $transfer);
+
+            return;
+        }
         if ($transfer->sourceContext()->isBoardDiscussion()) {
             $this->authorizeBoardRead($actor, $document, $transfer);
 
@@ -358,6 +398,16 @@ class DocumentImporter
         Gate::forUser($user)->authorize('view', $identity);
         $this->verifyReceipt($transfer, $document);
         $source = $transfer->sourceContext()->data;
+        if ($transfer->sourceContext()->isSourceActivity()) {
+            $this->authorizeRead($actor, $document->fresh());
+
+            return ['author' => ['name' => null, 'source_id' => $source['metadata']['user_id']], 'source_created_at' => null, 'source_updated_at' => null,
+                'kind' => $source['kind'], 'context' => null, 'board_id' => $source['source_parent_id'], 'source_id' => $source['source_id'],
+                'event_code' => $source['metadata']['event'], 'entity_code' => $source['metadata']['entity'], 'source_timestamp_ticks' => $source['metadata']['created_at'],
+                'access_scope' => 'import-review', 'review_flags' => $source['review_flags'],
+                'provider_match_count' => count($source['evidence']['provider_matches']),
+                'unresolved_reference_count' => count(array_filter([...$source['evidence']['provider_matches'], ...$source['evidence']['interpreted_references']], fn ($entry) => $entry['mapping_id'] === null))];
+        }
         if ($transfer->sourceContext()->isBoardDiscussion()) {
             $this->authorizeRead($actor, $document->fresh());
 
@@ -434,7 +484,12 @@ class DocumentImporter
         $this->boundary($boundary);
         $batch = Batch::lockForUpdate()->findOrFail(Metadata::uuid($batchId));
         abort_unless($batch->boundary === $boundary && $batch->state === 'open', 409, 'Import batch is unavailable.');
-        $ids = array_values(array_unique(array_filter([$identityMappingId, $source->contextMappingId(), ($source->data['history_mapping_id'] ?? null), $source->data['reply_to_document_mapping_id'] ?? null, $source->data['parent_item_mapping_id'] ?? null, $source->data['thread_mapping_id'] ?? null])));
+        if ($source->isSourceActivity()) {
+            $user = $this->activityActor($user);
+            app(SourceActivityLedger::class)->assertCustody($batch, $this->activityIdentity($batch, $source), 'core.document', true);
+        }
+        $ids = array_values(array_unique(array_filter([$identityMappingId, $source->contextMappingId(), ($source->data['history_mapping_id'] ?? null), $source->data['reply_to_document_mapping_id'] ?? null, $source->data['parent_item_mapping_id'] ?? null, $source->data['thread_mapping_id'] ?? null,
+            ...($source->isSourceActivity() ? SourceActivityEvidence::mappingIds($source->data['evidence']) : [])])));
         sort($ids);
         $maps = Mapping::whereIn('id', $ids)->orderBy('id')->lockForUpdate()->get()->keyBy('id');
         abort_unless($identityMappingId > 0 && $maps->count() === count($ids), 409, 'Verified document source mappings are required.');
@@ -449,7 +504,7 @@ class DocumentImporter
         };
         Gate::forUser($user)->authorize('update', $identity);
         $item = $maps[$source->contextMappingId()];
-        abort_unless($item->entity_type === ($source->isBoardDiscussion() ? 'board' : 'item') && $item->entity_id === $source->data['source_parent_id'], 409, 'Document source parent changed.');
+        abort_unless($item->entity_type === ($source->usesBoardContext() ? 'board' : 'item') && $item->entity_id === $source->data['source_parent_id'], 409, 'Document source parent changed.');
         $lead = null;
         if ($item->target_type === 'core.lead') {
             $lead = Lead::lockForUpdate()->findOrFail($this->targetId($item));
@@ -478,8 +533,11 @@ class DocumentImporter
             $historyFingerprint = Operation::findOrFail($activity->details['operation_id'])->result_fingerprint;
         }
         $this->sources->authorize($user, $batch, $identityMapping, $item, $source);
-        if ($source->isBoardDiscussion()) {
+        if ($source->usesBoardContext()) {
             $historyFingerprint = $this->boardContext($user, $batch, $identityMapping, $item, $source);
+        }
+        if ($source->isSourceActivity()) {
+            $historyFingerprint = $this->activityReferences($user, $batch, $source, true);
         }
         if ($source->data['kind'] === 'generated-document') {
             $this->sources->authorizeGeneratedDocument($user, $batch, $identityMapping, $item, $source);
@@ -528,6 +586,10 @@ class DocumentImporter
             abort_unless($fresh && $fresh->only(self::MAPPING_FIELDS) === $map->only(self::MAPPING_FIELDS), 409, 'Document source mappings changed.');
             $this->mapping($fresh, $batch);
         }
+        if ($source->isSourceActivity()) {
+            abort_unless(hash_equals($historyFingerprint, $this->activityReferences($this->actor($user), $batch, $source, true)),
+                409, 'Source activity references changed.');
+        }
         if (isset($activity)) {
             app(LegacyHistory::class)->entry($user, $lead, $activity->id);
         }
@@ -568,16 +630,141 @@ class DocumentImporter
         Gate::forUser($this->actor($actor))->authorize('view', $company->fresh());
     }
 
+    private function activityIdentity(Batch $batch, DocumentSource $source): SourceActivityIdentity
+    {
+        abort_unless($source->isSourceActivity() && $source->data['metadata']['account_id'] === $batch->source_account, 409, 'Source activity account changed.');
+
+        return SourceActivityIdentity::from(['boundary' => $batch->boundary, 'provider' => $batch->provider, 'source_account' => $batch->source_account,
+            'board_id' => $source->data['source_parent_id'], 'event_id' => $source->data['source_id'], 'revision' => $source->data['activity_revision']]);
+    }
+
+    /** Metadata-only associations; filter membership never becomes a profile placement or exclusive-owner claim. */
+    private function activityReferences($actor, Batch $batch, DocumentSource $source, bool $write): string
+    {
+        $user = $this->activityActor($actor);
+        $evidence = $source->data['evidence'];
+        $descriptors = array_map(fn ($entry) => ['board_id' => $entry['board_id'], 'entity_type' => 'item', 'source_id' => $entry['item_id'], 'mapping_id' => $entry['mapping_id']], $evidence['provider_matches']);
+        $descriptors = [...$descriptors, ...$evidence['interpreted_references']];
+        $facts = [];
+        foreach ($descriptors as $entry) {
+            if ($entry['mapping_id'] === null) {
+                continue;
+            }
+            $map = Mapping::findOrFail($entry['mapping_id']);
+            $this->mapping($map, $batch);
+            abort_unless($map->board_id === $entry['board_id'] && $map->entity_type === $entry['entity_type'] && $map->entity_id === $entry['source_id'],
+                409, 'Source activity reference mapping changed.');
+            $target = match ($map->target_type) {
+                'core.lead' => Lead::findOrFail($this->targetId($map)),
+                'core.contact' => Contact::findOrFail($this->targetId($map)),
+                'core.company' => Company::findOrFail($this->targetId($map)),
+                default => abort(409, 'A verified Core source activity reference is required.'),
+            };
+            Gate::forUser($user)->authorize($write ? 'update' : 'view', $target);
+            $association = [];
+            if ($target instanceof Lead) {
+                $association = ['contact_id' => $target->contact_id, 'company_id' => $target->company_id];
+                if ($target->contact_id !== null) {
+                    $association['contact_company_id'] = Contact::findOrFail($target->contact_id)->getAttribute('company_id');
+                }
+                foreach ($association as $key => $id) {
+                    if ($id !== null) {
+                        Gate::forUser($user)->authorize($write ? 'update' : 'view', ($key === 'contact_id' ? Contact::class : Company::class)::findOrFail($id));
+                    }
+                }
+            } elseif ($target instanceof Contact) {
+                $companyId = $target->getAttribute('company_id');
+                $association = ['company_id' => $companyId];
+                if ($companyId !== null) {
+                    Gate::forUser($user)->authorize($write ? 'update' : 'view', Company::findOrFail($companyId));
+                }
+            }
+            $facts[$map->id] = [$map->only(self::MAPPING_FIELDS), $association];
+        }
+        ksort($facts);
+
+        return $this->digest('source-activity-context', $facts);
+    }
+
+    private function authorizeActivityRead($actor, Document $document, DocumentTransfer $transfer): void
+    {
+        $user = $this->activityActor($actor);
+        $this->boundary($transfer->boundary);
+        abort_unless($document->contact_id === null && $document->company_id !== null, 409, 'Source activity review identity changed.');
+        $company = Company::findOrFail($document->company_id);
+        Gate::forUser($user)->authorize('view', $company);
+        $operation = Operation::findOrFail($transfer->operation_id);
+        $batch = Batch::findOrFail($operation->batch_id);
+        $source = $transfer->sourceContext();
+        $canonical = app(SourceActivityLedger::class);
+        $identity = $this->activityIdentity($batch, $source);
+        // Never load another module's original while determining custody.
+        $mapping = $canonical->assertCustody($batch, $identity, 'core.document');
+        abort_unless($mapping && $mapping->id === $operation->mapping_id && $mapping->only(array_keys($canonical->source($identity))) === $canonical->source($identity),
+            409, 'Canonical source activity mapping changed.');
+        $this->mapping($mapping, $batch);
+        $identityMap = Mapping::findOrFail($transfer->identity_mapping_id);
+        $board = Mapping::findOrFail($transfer->source_item_mapping_id);
+        foreach ([$identityMap, $board] as $map) {
+            $this->mapping($map, $batch);
+        }
+        abort_unless($source->contextMappingId() === $board->id && $identityMap->target_id === (string) $company->id, 409, 'Source activity review context changed.');
+        $this->boardContext($user, $batch, $identityMap, $board, $source);
+        $this->sources->authorize($user, $batch, $identityMap, $board, $source);
+        $history = $this->activityReferences($user, $batch, $source, false);
+        abort_unless(hash_equals($operation->source_fingerprint, $this->sourceFingerprint(['identity_mapping' => $identityMap, 'source_item' => $board,
+            'history_fingerprint' => $history], $source, $this->transferInfo($transfer))), 409, 'Source activity references changed.');
+        $bytes = $this->storage->readVerified($transfer, 3145728);
+        try {
+            abort_unless(str_starts_with($bytes, SourceActivityOriginals::EXPORT_HEADER), 409, 'Retained source activity changed.');
+            $export = json_decode(substr($bytes, strlen(SourceActivityOriginals::EXPORT_HEADER)), true, 64, JSON_THROW_ON_ERROR);
+            abort_unless(is_array($export) && is_array($export['originals'] ?? null), 409, 'Retained source activity changed.');
+            $originals = SourceActivityOriginals::from($export['originals']);
+            $originals->assertIdentity($identity);
+            abort_unless($originals->metadata() === $source->data['metadata'] && $export === $this->activityExport($batch, $source, $originals)
+                && hash_equals($source->data['activity_digest'], $this->digest('source-activity-content', [array_diff_key($source->data, ['activity_digest' => true]), $originals->original()])),
+                409, 'Retained source activity original changed.');
+            $this->sources->authorizeSourceActivity($this->actor($actor), $batch, $identityMap, $board, $source, $originals);
+        } catch (\JsonException|\InvalidArgumentException) {
+            abort(409, 'Retained source activity requires reconciliation.');
+        } finally {
+            unset($bytes, $export, $originals);
+        }
+        foreach ([$identityMap, $board, $mapping] as $map) {
+            $fresh = $map->fresh();
+            abort_unless($fresh && $fresh->only(self::MAPPING_FIELDS) === $map->only(self::MAPPING_FIELDS), 409, 'Source activity context changed.');
+            $this->mapping($fresh, $batch);
+        }
+        abort_unless(hash_equals($history, $this->activityReferences($this->actor($actor), $batch, $source, false)), 409, 'Source activity references changed.');
+        Gate::forUser($this->actor($actor))->authorize('view', $company->fresh());
+        $this->boundary($transfer->boundary);
+    }
+
+    private function activityActor($actor)
+    {
+        $user = $this->actor($actor);
+        abort_unless($user->can('leads.view.all') && $user->can('identities.view.all') && app(Modules::class)->enabled('sales'),
+            403, 'Source activity review requires broad current Core access.');
+
+        return $user;
+    }
+
+    private function activityExport(Batch $batch, DocumentSource $source, SourceActivityOriginals $originals): array
+    {
+        return ['provider' => $batch->provider, 'account_id' => $batch->source_account, 'board_id' => $source->data['source_parent_id'],
+            'source' => array_diff_key($source->data, array_flip(['source_board_mapping_id', 'activity_digest', 'metadata'])), 'originals' => $originals->original()];
+    }
+
     /** The physical journal FK keeps its legacy name; its source metadata and Mapping are explicitly a board. */
     private function boardContext($actor, Batch $batch, Mapping $identity, Mapping $board, DocumentSource $source): ?string
     {
         $this->actor($actor);
-        abort_unless($source->isBoardDiscussion() && $identity->board_id === 'account' && $identity->entity_type === 'account'
+        abort_unless($source->usesBoardContext() && $identity->board_id === 'account' && $identity->entity_type === 'account'
             && $identity->entity_id === $batch->source_account && $identity->target_role === 'internal-company' && $identity->target_type === 'core.company'
             && $board->entity_type === 'board' && $board->entity_id === $source->data['source_parent_id'] && $board->board_id === $board->entity_id
             && $board->target_role === 'internal-board-context' && $board->target_type === 'core.company' && $board->target_id === $identity->target_id,
             409, 'Board discussion requires a verified internal Company and board context.');
-        if ($source->data['kind'] === 'generated-board-discussion') {
+        if ($source->data['kind'] === 'generated-board-discussion' || $source->isSourceActivity()) {
             return null;
         }
         $thread = Mapping::findOrFail($source->data['thread_mapping_id']);
@@ -667,6 +854,9 @@ class DocumentImporter
         $identity = $document->contact_id !== null ? Contact::findOrFail($document->contact_id) : Company::findOrFail($document->company_id);
         Gate::forUser($this->actor($actor))->authorize('update', $identity);
         $this->documents->verifyStored($document);
+        if ($transfer->sourceContext()->isSourceActivity()) {
+            $this->authorizeRead($actor, $document);
+        }
     }
 
     private function verifyReceipt(DocumentTransfer $transfer, Document $document): void
@@ -684,6 +874,9 @@ class DocumentImporter
 
     private function sourceIdentity(array $context, DocumentSource $source): array
     {
+        if ($source->isSourceActivity()) {
+            return app(SourceActivityLedger::class)->source($this->activityIdentity($context['batch'], $source));
+        }
         $data = $source->data;
 
         $occurrenceKeys = ['role', 'kind', 'column_id', 'source_index', 'update_id', 'reply_id', 'history_mapping_id', 'parent_item_id', 'reference_revision', 'reply_to_document_mapping_id'];

@@ -62,13 +62,21 @@ class MarketingModule implements DashboardContributor, IdentityPanelContributor,
 
     public function identityPanels($user, Contact|Company $identity): array
     {
-        if (! $identity instanceof Company || ! $user->can('marketing.attribution.view')
-            || ! Models\History::where('kind', 'source-company')->where('record_id', $identity->id)->exists()) {
+        if (! $identity instanceof Company || ! $user->can('marketing.attribution.view')) {
             return [];
         }
+        $panels = [];
+        if (Models\History::where('kind', 'source-company')->where('record_id', $identity->id)->exists()) {
+            $panels[] = new IdentityPanel('marketing.originals', __('Original marketing data'), 'Marketing/Originals',
+                '/marketing/companies/'.$identity->id.'/originals', 'marketing.attribution.view');
+        }
+        if ($user->active && $user->hasVerifiedEmail() && $user->can('imports.manage') && $user->can('leads.view.all') && $user->can('identities.view.all')
+            && app(Modules::class)->enabled('sales') && Models\History::where('kind', 'source-activity')->where('record_id', $identity->id)->exists()) {
+            $panels[] = new IdentityPanel('marketing.source-activities', __('Marketing source activity originals'), 'Marketing/SourceActivities',
+                '/marketing/companies/'.$identity->id.'/source-activities', 'imports.manage');
+        }
 
-        return [new IdentityPanel('marketing.originals', __('Original marketing data'), 'Marketing/Originals',
-            '/marketing/companies/'.$identity->id.'/originals', 'marketing.attribution.view')];
+        return $panels;
     }
 
     public function tableIds(): array

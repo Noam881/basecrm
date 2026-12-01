@@ -3,12 +3,15 @@
 namespace Awove\Vault;
 
 use Awove\Core\Access as CoreAccess;
+use Awove\Core\Imports\Mapping;
 use Awove\Core\Installation;
 use Awove\Core\Models\Company;
 use Awove\Core\Models\Contact;
 use Awove\Core\Modules;
+use Awove\Vault\Imports\SourceEvents;
 use Awove\Vault\Models\Item;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 
 final class Access
@@ -37,7 +40,8 @@ final class Access
     public static function items($user): Builder
     {
         $user = self::actor($user);
-        $query = Item::query()->where('vault_items.installation_id', Installation::manifest()['id']);
+        $query = Item::query()->where('vault_items.installation_id', Installation::manifest()['id'])
+            ->whereNotIn(DB::raw('CAST(vault_items.id AS TEXT)'), self::sourceActivityTargets());
         if (! $user->can('vault.list')) {
             return $query->whereRaw('1=0');
         }
@@ -73,7 +77,7 @@ final class Access
         if (! self::has($user, $action)) {
             return false;
         }
-        if ($item && ($item->installation_id !== Installation::manifest()['id'] || $item->deleted_at || ($item->level === 1 && ! self::restricted($user)))) {
+        if ($item && (self::sourceActivityTargets()->where('target_id', $item->id)->exists() || $item->installation_id !== Installation::manifest()['id'] || $item->deleted_at || ($item->level === 1 && ! self::restricted($user)))) {
             return false;
         }
         $parent ??= $item ? self::itemParent($item) : null;
@@ -85,6 +89,12 @@ final class Access
         }
 
         return true;
+    }
+
+    /** Retained originals have a dedicated Request/ImportWindow reader and cannot enter ordinary CRUD. */
+    private static function sourceActivityTargets(): Builder
+    {
+        return Mapping::where('target_type', SourceEvents::TARGET_TYPE)->whereNotNull('target_id')->select('target_id');
     }
 
     public static function authorize($user, string $action, ?Item $item = null, Contact|Company|null $parent = null): void
