@@ -3,6 +3,7 @@
 namespace Awove\Vault\Http;
 
 use Awove\Vault\Access;
+use Awove\Vault\Imports\Board\Plan;
 use Awove\Vault\Imports\MondayActivityRegistration;
 use Awove\Vault\Records;
 use Illuminate\Http\Request;
@@ -15,6 +16,8 @@ class PageController
         $user = Access::actor($request->user());
 
         return Inertia::render('Vault/Index', ['table' => $records->listing($request), ...$records->options($user),
+            'monday_board_import' => Plan::configured() && $user->hasRole('Administrator') && $user->can('imports.manage') && $user->can('vault.admin') && $user->can('vault.create'),
+            'source_board_history' => Plan::configured() && $user->hasRole('Administrator') && $user->can('imports.manage') && $user->can('vault.admin') && $user->can('vault.read'),
             'monday_activity_import' => MondayActivityRegistration::configured() && $user->hasRole('Administrator') && $user->can('imports.manage') && $user->can('vault.admin') && $user->can('vault.create'),
             'source_history' => $user->can('imports.manage') && $user->can('vault.admin') && $user->can('vault.read'),
             'monday_import' => $user->hasRole('Administrator') && $user->can('imports.manage') && $user->can('vault.admin')
