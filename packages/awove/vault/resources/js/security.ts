@@ -218,6 +218,15 @@ export async function downloadSource(
         valid,
     );
 }
+export async function downloadSourceEvent(
+    id: number,
+    valid: () => boolean = () => true,
+): Promise<void> {
+    return downloadEndpoint(
+        `/vault/api/source-history/${encodeURIComponent(id)}/export`,
+        valid,
+    );
+}
 async function downloadEndpoint(
     endpoint: string,
     valid: () => boolean,

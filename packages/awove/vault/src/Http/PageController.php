@@ -14,6 +14,7 @@ class PageController
         $user = Access::actor($request->user());
 
         return Inertia::render('Vault/Index', ['table' => $records->listing($request), ...$records->options($user),
+            'source_history' => $user->can('imports.manage') && $user->can('vault.admin') && $user->can('vault.read'),
             'monday_import' => $user->hasRole('Administrator') && $user->can('imports.manage') && $user->can('vault.admin')
                 && is_string(config('vault.monday_plan_file')) && is_string(config('vault.monday_plan_sha256')) && is_string(config('vault.monday_token_file')),
             'monday_workdocs' => $user->hasRole('Administrator') && $user->can('imports.manage') && $user->can('vault.admin')

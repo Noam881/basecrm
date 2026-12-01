@@ -115,18 +115,7 @@ final class SourceEvents
 
     private function read(Request $request, string $boundary, string $batchId, int $identityId, int $boardId, #[SensitiveParameter] array $context): array
     {
-        [$user, $batch, $review] = $this->review($request, $boundary, $batchId, $identityId, $boardId, $context);
-        $identity = SourceActivityReviewContext::identity($batch, $review['board'], $context);
-        $mapping = $this->canonical->assertCustody($batch, $identity, self::TARGET_TYPE);
-        abort_unless($mapping && $mapping->state === 'verified' && is_string($mapping->target_id), 409);
-        $operation = Operation::where('mapping_id', $mapping->id)->where('state', 'verified')->where('result_target_type', self::TARGET_TYPE)
-            ->where('result_target_id', $mapping->target_id)->orderBy('id')->firstOrFail();
-        $origin = Batch::findOrFail($operation->batch_id);
-        abort_unless($origin->boundary === $batch->boundary && $origin->provider === $batch->provider && $origin->source_account === $batch->source_account, 409);
-        $item = Item::where('installation_id', Installation::manifest()['id'])->findOrFail($mapping->target_id);
-        abort_unless($item->type === 'note' && $item->title === 'Protected source activity' && $item->level === 1 && $item->version === 1
-            && $item->contact_id === null && $item->company_id === (int) $review['identity']->target_id && $item->created_by === $operation->actor_id
-            && $item->updated_by === $operation->actor_id && ! Attachment::where('item_id', $item->id)->exists(), 409);
+        [$user, $batch, $review, $identity, $mapping, $operation, $item] = $this->locate($request, $boundary, $batchId, $identityId, $boardId, $context);
         // Current module/parent/reference Gates and whole-original policy have all passed before raw loading.
         $this->actor($request);
         $native = $this->records->decrypt($item);
@@ -156,6 +145,44 @@ final class SourceEvents
         $this->actor($request);
 
         return compact('item', 'originals', 'fingerprint');
+    }
+
+    /** Authorized metadata only; this deliberately never decrypts the retained note. */
+    public function metadata(Request $request, string $boundary, string $batchId, int $identityId, int $boardId, #[SensitiveParameter] array $context): array
+    {
+        return $this->guarded(function () use ($request, $boundary, $batchId, $identityId, $boardId, $context): array {
+            $context = SourceActivityReviewContext::validate($context);
+            [, , , , $mapping, , $item] = $this->locate($request, $boundary, $batchId, $identityId, $boardId, $context);
+            $this->actor($request);
+
+            return ['id' => (int) $mapping->id, 'event_id' => $context['metadata']['id'], 'event' => $context['metadata']['event'],
+                'original_actor_id' => $context['metadata']['user_id'], 'original_time' => $context['metadata']['created_at'],
+                'retained_at' => $item->created_at->toISOString()];
+        });
+    }
+
+    private function locate(Request $request, string $boundary, string $batchId, int $identityId, int $boardId, #[SensitiveParameter] array $context): array
+    {
+        [$user, $batch, $review] = $this->review($request, $boundary, $batchId, $identityId, $boardId, $context);
+        $identity = SourceActivityReviewContext::identity($batch, $review['board'], $context);
+        $mapping = $this->canonical->assertCustody($batch, $identity, self::TARGET_TYPE);
+        abort_unless($mapping && $mapping->state === 'verified' && is_string($mapping->target_id), 409);
+        $operation = Operation::where('mapping_id', $mapping->id)->where('state', 'verified')->where('result_target_type', self::TARGET_TYPE)
+            ->where('result_target_id', $mapping->target_id)->orderBy('id')->firstOrFail();
+        $origin = Batch::findOrFail($operation->batch_id);
+        abort_unless($origin->boundary === $batch->boundary && $origin->provider === $batch->provider && $origin->source_account === $batch->source_account, 409);
+        $item = Item::where('installation_id', Installation::manifest()['id'])->findOrFail($mapping->target_id);
+        abort_unless($item->type === 'note' && $item->title === 'Protected source activity' && $item->level === 1 && $item->version === 1
+            && $item->contact_id === null && $item->company_id === (int) $review['identity']->target_id && $item->created_by === $operation->actor_id
+            && $item->updated_by === $operation->actor_id && ! Attachment::where('item_id', $item->id)->exists(), 409);
+        // The policy ran after the initial reference Gates. Recheck them before metadata can escape too.
+        $freshUser = $this->actor($request);
+        $fresh = SourceActivityReviewContext::verify($freshUser, $batch, $identityId, $boardId, $context);
+        abort_unless(hash_equals($this->digest('context', [$review['facts']]), $this->digest('context', [$fresh['facts']])), 409);
+        Access::authorize($freshUser, 'read', parent: Access::parent('companies', (int) $fresh['identity']->target_id));
+        $this->actor($request);
+
+        return [$user, $batch, $review, $identity, $mapping, $operation, $item];
     }
 
     private function review(Request $request, string $boundary, string $batchId, int $identityId, int $boardId, #[SensitiveParameter] array $context, bool $write = false): array

@@ -5,6 +5,7 @@ namespace Awove\Vault;
 use Awove\Core\Modules;
 use Awove\Vault\Http\NoStore;
 use Awove\Vault\Imports\MondaySourceFailure;
+use Awove\Vault\Imports\SourceEventReviews;
 use Awove\Vault\Imports\SourceEventSources;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Auth\AuthenticationException;
@@ -25,6 +26,7 @@ class VaultProvider extends ServiceProvider
     {
         $this->mergeConfigFrom(__DIR__.'/../config/vault.php', 'vault');
         $this->app->singleton(SourceEventSources::class);
+        $this->app->singleton(SourceEventReviews::class);
     }
 
     public function boot(): void
