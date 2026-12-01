@@ -53,19 +53,19 @@ const controller = createBoardImportController({
 });
 const phases: {
     phase: BoardImportPhase;
-    label: string;
+    caption: string;
     one: string;
     continuous: string;
 }[] = [
     {
         phase: "threads",
-        label: "Board discussions retained",
+        caption: "Board discussions retained",
         one: "Import one discussion",
         continuous: "Continue discussions while unlocked",
     },
     {
         phase: "assets",
-        label: "Discussion images retained",
+        caption: "Discussion images retained",
         one: "Import one image",
         continuous: "Continue images while unlocked",
     },
@@ -161,7 +161,7 @@ onBeforeUnmount(() => controller.dispose());
             </div>
             <div v-for="entry in phases" :key="entry.phase" class="crm-flow">
                 <p v-if="view.progress" role="status" data-vault-sensitive>
-                    {{ t(entry.label) }}:
+                    {{ t(entry.caption) }}:
                     <bdi dir="ltr"
                         >{{
                             entry.phase === "threads"
