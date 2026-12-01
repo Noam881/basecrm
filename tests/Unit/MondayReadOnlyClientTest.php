@@ -30,6 +30,30 @@ class MondayReadOnlyClientTest extends TestCase
         Http::assertSentCount(1);
     }
 
+    public function test_streamed_reads_allow_ten_seconds_within_the_existing_transport_limits(): void
+    {
+        $optionsObserved = false;
+        Http::fake(function ($request, array $options) use (&$optionsObserved) {
+            $this->assertSame('https://api.monday.com/v2', $request->url());
+            $this->assertSame('POST', $request->method());
+            $this->assertSame(['2026-10'], $request->header('API-Version'));
+            $this->assertSame(10, $options['read_timeout']);
+            $this->assertSame(5, $options['connect_timeout']);
+            $this->assertSame(20, $options['timeout']);
+            $this->assertTrue($options['stream']);
+            $this->assertTrue($options['verify']);
+            $this->assertFalse($options['allow_redirects']);
+            $optionsObserved = true;
+
+            return Http::response(['data' => ['value' => 'fictional']], 200, ['API-Version' => '2026-10']);
+        });
+
+        $this->assertSame(['ok' => true, 'data' => ['value' => 'fictional']],
+            app(ReadOnlyClient::class)->query('query Metadata { value }'));
+        $this->assertTrue($optionsObserved);
+        Http::assertSentCount(1);
+    }
+
     public function test_mutations_subscriptions_anonymous_queries_and_invalid_limits_never_send(): void
     {
         Http::fake();

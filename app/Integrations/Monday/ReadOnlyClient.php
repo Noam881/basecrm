@@ -54,7 +54,7 @@ final class ReadOnlyClient
             $response = Http::acceptJson()->asJson()
                 ->withHeaders(['Authorization' => $token, 'API-Version' => $version])
                 ->connectTimeout(5)->timeout(20)
-                ->withOptions(['allow_redirects' => false, 'verify' => true, 'stream' => true, 'read_timeout' => 2])
+                ->withOptions(['allow_redirects' => false, 'verify' => true, 'stream' => true, 'read_timeout' => 10])
                 ->post('https://api.monday.com/v2', $body);
 
             try {
