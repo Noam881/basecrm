@@ -11,6 +11,7 @@ class FinanceProvider extends ServiceProvider
     public function register(): void
     {
         $this->app->singleton(History\Files\Sources::class);
+        $this->app->singleton(History\SourceEventSources::class);
     }
 
     public function boot(Modules $modules): void

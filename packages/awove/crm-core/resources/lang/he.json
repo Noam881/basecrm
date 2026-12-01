@@ -801,5 +801,10 @@
     "Import one workdoc": "ייבוא מסמך אחד",
     "Source document purpose needs review": "מטרת מסמך המקור דורשת בדיקה",
     "Unclassified source document — review required": "מסמך מקור שלא סווג — נדרשת בדיקה",
-    "Generated original document export": "ייצוא מובנה של מסמך המקור"
+    "Generated original document export": "ייצוא מובנה של מסמך המקור",
+    "Board discussion — import review": "דיון לוח — לבדיקה",
+    "Board discussion image — import review": "תמונת דיון לוח — לבדיקה",
+    "Board discussion purpose needs review": "מטרת דיון הלוח דורשת בדיקה",
+    "Source activity original": "רשומת פעילות מקורית",
+    "Source activity requires review": "רשומת פעילות המקור דורשת בדיקה"
 }

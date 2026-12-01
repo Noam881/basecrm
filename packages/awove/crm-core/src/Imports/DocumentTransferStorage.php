@@ -65,6 +65,26 @@ final class DocumentTransferStorage
         }
     }
 
+    /** Bounded retained-source proof, only after the caller has authorized the journal's native context. */
+    public function readVerified(DocumentTransfer $transfer, int $maximumBytes): string
+    {
+        abort_unless($maximumBytes > 0 && $maximumBytes <= 3145728 && $transfer->state === 'committed'
+            && $transfer->size_bytes <= $maximumBytes, 409, 'Retained document requires reconciliation.');
+        $path = $this->absolute($transfer);
+        abort_unless(is_file($path) && ! is_link($path), 409, 'Retained document requires reconciliation.');
+        $handle = @fopen($path, 'rb');
+        abort_unless(is_resource($handle), 409, 'Retained document requires reconciliation.');
+        try {
+            $bytes = stream_get_contents($handle, $maximumBytes + 1);
+            abort_unless(is_string($bytes) && strlen($bytes) === $transfer->size_bytes
+                && hash_equals($transfer->sha256, hash('sha256', $bytes)), 409, 'Retained document requires reconciliation.');
+
+            return $bytes;
+        } finally {
+            fclose($handle);
+        }
+    }
+
     /** Caller must first lock the journal and prove that no committed Document owns this path. */
     public function cleanup(DocumentTransfer $transfer): void
     {

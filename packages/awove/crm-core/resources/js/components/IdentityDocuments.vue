@@ -54,6 +54,9 @@ function reviewLabel(flag: string): string {
         "unsupported-phone": "Original phone retained for review",
         source_document_purpose_unresolved:
             "Source document purpose needs review",
+        source_board_discussion_purpose_unresolved:
+            "Board discussion purpose needs review",
+        source_activity_review_required: "Source activity requires review",
     };
     return t(labels[flag] ?? "Recorded source review note");
 }
@@ -70,6 +73,10 @@ function validSource(source: IdentityDocument["source"]): boolean {
             "generated-reference",
             "generated-history",
             "generated-document",
+            "generated-source-activity",
+            "external-document",
+            "generated-board-discussion",
+            "board-discussion-attachment",
         ].includes(source.kind) ||
         !source.author ||
         (source.author.name !== null &&
@@ -78,6 +85,85 @@ function validSource(source: IdentityDocument["source"]): boolean {
             typeof source.source_created_at !== "string") ||
         (source.source_updated_at !== null &&
             typeof source.source_updated_at !== "string")
+    )
+        return false;
+    if (source.kind === "generated-source-activity") {
+        const keys = [
+            "author",
+            "source_created_at",
+            "source_updated_at",
+            "kind",
+            "context",
+            "board_id",
+            "source_id",
+            "event_code",
+            "entity_code",
+            "source_timestamp_ticks",
+            "access_scope",
+            "review_flags",
+            "provider_match_count",
+            "unresolved_reference_count",
+        ];
+        const opaque = (value: unknown, max = 255): value is string =>
+            typeof value === "string" &&
+            value.length >= 1 &&
+            value.length <= max &&
+            !/[^A-Za-z0-9_-]/.test(value);
+        const code = (value: unknown) =>
+            opaque(value, 128) && /^[A-Za-z]/.test(value);
+        return (
+            Object.keys(source).length === keys.length &&
+            keys.every((key) => Object.hasOwn(source, key)) &&
+            !Array.isArray(source.author) &&
+            Object.keys(source.author).length === 2 &&
+            Object.hasOwn(source.author, "name") &&
+            Object.hasOwn(source.author, "source_id") &&
+            source.author.name === null &&
+            opaque(source.author.source_id) &&
+            source.source_created_at === null &&
+            source.source_updated_at === null &&
+            source.context === null &&
+            source.access_scope === "import-review" &&
+            opaque(source.board_id) &&
+            opaque(source.source_id) &&
+            code(source.event_code) &&
+            code(source.entity_code) &&
+            typeof source.source_timestamp_ticks === "string" &&
+            source.source_timestamp_ticks.length === 17 &&
+            /^[0-9]{17}$/.test(source.source_timestamp_ticks) &&
+            Array.isArray(source.review_flags) &&
+            source.review_flags.length <= 20 &&
+            source.review_flags.includes("source_activity_review_required") &&
+            source.review_flags.every((flag) => opaque(flag, 64)) &&
+            new Set(source.review_flags).size === source.review_flags.length &&
+            typeof source.provider_match_count === "number" &&
+            Number.isSafeInteger(source.provider_match_count) &&
+            source.provider_match_count >= 0 &&
+            source.provider_match_count <= 1581 &&
+            typeof source.unresolved_reference_count === "number" &&
+            Number.isSafeInteger(source.unresolved_reference_count) &&
+            source.unresolved_reference_count >= 0 &&
+            source.unresolved_reference_count <= 3162
+        );
+    }
+    if (
+        ["generated-board-discussion", "board-discussion-attachment"].includes(
+            source.kind,
+        ) &&
+        (source.access_scope !== "import-review" ||
+            source.context !== null ||
+            (source.kind === "generated-board-discussion" &&
+                source.reply_id !== null) ||
+            typeof source.board_id !== "string" ||
+            typeof source.post_id !== "string" ||
+            !(
+                source.reply_id === null || typeof source.reply_id === "string"
+            ) ||
+            !Array.isArray(source.review_flags) ||
+            !source.review_flags.includes(
+                "source_board_discussion_purpose_unresolved",
+            ) ||
+            !source.review_flags.every((flag) => typeof flag === "string"))
     )
         return false;
     if (
@@ -354,6 +440,18 @@ function fileSize(bytes: number) {
                     >
                 </small>
                 <small
+                    v-if="document.source?.kind === 'generated-source-activity'"
+                    class="crm-muted"
+                >
+                    {{ t("Source activity original") }}
+                </small>
+                <p
+                    v-if="document.source?.kind === 'generated-source-activity'"
+                    class="crm-notice-panel"
+                >
+                    {{ reviewLabel("source_activity_review_required") }}
+                </p>
+                <small
                     v-if="document.source?.kind === 'generated-document'"
                     class="crm-muted"
                 >
@@ -365,6 +463,29 @@ function fileSize(bytes: number) {
                         )
                     }}
                     · <bdi>{{ document.source.source_id }}</bdi>
+                </small>
+                <small
+                    v-if="
+                        document.source?.kind ===
+                            'generated-board-discussion' ||
+                        document.source?.kind === 'board-discussion-attachment'
+                    "
+                    class="crm-muted"
+                >
+                    {{
+                        t(
+                            document.source.kind ===
+                                "generated-board-discussion"
+                                ? "Board discussion — import review"
+                                : "Board discussion image — import review",
+                        )
+                    }}
+                    · <bdi>{{ document.source.board_id }}</bdi> ·
+                    <bdi>{{ document.source.post_id }}</bdi>
+                    <template v-if="document.source.reply_id">
+                        · <bdi>{{ document.source.reply_id }}</bdi></template
+                    >
+                    · {{ t("Board discussion purpose needs review") }}
                 </small>
                 <small
                     v-if="document.source?.kind === 'generated-history'"
