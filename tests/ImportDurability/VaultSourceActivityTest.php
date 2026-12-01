@@ -675,7 +675,7 @@ it('rechecks a nested Contact company for a Lead-only provider match before rele
 function maiFixture($test, int $count = 2): array
 {
     $f = vsaFixture(false, 'monday');
-    $directory = '/private/tmp/fictional-activity-'.bin2hex(random_bytes(12));
+    $directory = realpath(sys_get_temp_dir()).'/fictional-activity-'.bin2hex(random_bytes(12));
     mkdir($directory, 0700);
     $test->activityDirectories[] = $directory;
     $contexts = $keys = $rows = $requests = [];
