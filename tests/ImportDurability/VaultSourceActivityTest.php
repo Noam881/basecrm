@@ -71,7 +71,7 @@ beforeEach(function () {
     $this->withoutVite();
     $this->vsaManifest = tempnam(sys_get_temp_dir(), 'fictional-vault-activity-');
     file_put_contents($this->vsaManifest, json_encode(['id' => 'fictional-source-activity', 'modules' => ['vault']]));
-    config(['core.manifest' => $this->vsaManifest, 'core.installation' => 'fictional-source-activity', 'vault.auth_mode' => 'email_riddle',
+    config(['core.manifest' => $this->vsaManifest, 'core.installation' => 'fictional-source-activity', 'app.debug' => false, 'vault.auth_mode' => 'email_riddle',
         'vault.key_file' => null, 'vault.active_key' => 'fictional-events', 'vault.keys' => ['fictional-events' => base64_encode(random_bytes(32))],
         'hashing.argon.memory' => 1024, 'hashing.argon.time' => 1, 'hashing.argon.threads' => 1, 'mail.default' => 'array', 'mail.mailers.array.transport' => 'array']);
     $this->artisan('crm:install')->assertSuccessful();
