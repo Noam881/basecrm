@@ -49,6 +49,7 @@ class Importer
     public function importExternal($actor, string $boundary, string $batchId, string $requestKey, #[\SensitiveParameter] array $input): array
     {
         $this->outside();
+        abort_unless(($input['kind'] ?? null) === 'external-document', 422, 'An external document occurrence is required.');
         $source = Source::from($input);
         abort_unless($source->isExternal(), 422, 'An external document occurrence is required.');
         $requestKey = Metadata::uuid($requestKey);

@@ -19,6 +19,7 @@ use Awove\Core\Models\Contact;
 use Awove\Core\Models\Document;
 use Awove\Core\Services\Documents;
 use Awove\Core\Services\Identities;
+use Awove\Finance\History\Files\Importer;
 use Illuminate\Database\Events\TransactionCommitted;
 use Illuminate\Foundation\Testing\RefreshDatabaseState;
 use Illuminate\Support\Facades\DB;
@@ -289,3 +290,25 @@ it('binds retained reads to their exact canonical occurrence and original contex
     expect(fn () => app(DocumentImporter::class)->authorizeRead($f['user'], $document))->toThrow(HttpException::class, 'retained context changed');
     expect($f['transport']->calls)->toBe(1)->and(Document::count())->toBe(2);
 })->with(['canonical', 'parent-proof']);
+
+it('rejects wrong-variant external input before legacy parsing without disclosing forbidden URLs', function (bool $finance) {
+    $f = coreExternalFixture();
+    $input = [...$f['source'], 'kind' => 'file-column', 'url' => 'https://docs.example.test/forbidden?token=FICTIONAL_WRONG_VARIANT_SECRET'];
+    $previous = ini_get('zend.exception_ignore_args');
+    ini_set('zend.exception_ignore_args', '0');
+    try {
+        try {
+            if ($finance) {
+                app(Importer::class)->importExternal($f['user'], $f['boundary'], $f['batch']['id'], $f['key'], $input);
+            } else {
+                app(DocumentImporter::class)->importExternal($f['user'], $f['boundary'], $f['batch']['id'], $f['parent']['mapping_id'], $f['key'], $input);
+            }
+            test()->fail('Wrong external variant was accepted.');
+        } catch (HttpException $error) {
+            expect($error->getStatusCode())->toBe(422)->and($error->__toString())->not->toContain('FICTIONAL_WRONG_VARIANT_SECRET');
+        }
+    } finally {
+        ini_set('zend.exception_ignore_args', $previous);
+    }
+    expect($f['transport']->calls)->toBe(0)->and(Document::count())->toBe(1);
+})->with([false, true]);
