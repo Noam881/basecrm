@@ -24,6 +24,7 @@ final class DocumentSources
         abort_unless(! $policy instanceof GeneratedDocumentSourcePolicy || $source->data['kind'] === 'generated-document', 403, 'Use the generated document writer.');
         abort_unless($source->isBoardDiscussion() === ($policy instanceof BoardDiscussionSourcePolicy), 403, 'Board discussion ownership is not registered.');
         abort_unless($source->isSourceActivity() === ($policy instanceof SourceActivitySourcePolicy), 403, 'Source activity custody is not registered.');
+        abort_unless($source->isExternal() === ($policy instanceof ExternalDocumentSourcePolicy), 403, 'External document ownership is not registered.');
         $policy->authorize($actor, $batch, $identity, $sourceItem, $source);
     }
 

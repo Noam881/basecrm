@@ -185,7 +185,18 @@ class Documents
 
         return response()->streamDownload(function () use ($stream, $user, $type, $id, $document): void {
             try {
-                $this->downloadableDocument($user, $type, $id, $document->id);
+                $current = $this->downloadableDocument($user, $type, $id, $document->id);
+                if ($current->importTransfer()->first()?->sourceContext()->isExternal()) {
+                    // This is the descriptor actually emitted, not a second pathname lookup.
+                    $stat = fstat($stream);
+                    abort_unless(is_array($stat) && ($stat['mode'] & 0170000) === 0100000 && $stat['size'] === $current->size_bytes && rewind($stream),
+                        409, 'External document bytes require reconciliation.');
+                    $hash = hash_init('sha256');
+                    $count = hash_update_stream($hash, $stream, $current->size_bytes + 1);
+                    abort_unless($count === $current->size_bytes && hash_equals($current->sha256, hash_final($hash)) && rewind($stream),
+                        409, 'External document bytes require reconciliation.');
+                    $this->downloadableDocument($user, $type, $id, $current->id);
+                }
                 fpassthru($stream);
             } finally {
                 fclose($stream);

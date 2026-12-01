@@ -21,17 +21,24 @@ export type HistoryFile = {
     imported_at: string;
     download_url: string;
     source: {
-        kind: "file-column" | "item-assets-all" | "update" | "reply";
-        item_id: string;
-        asset_id: string;
-        update_id: string | null;
-        reply_id: string | null;
         author: { name: string | null };
         created_at: string | null;
         created_precision: "date" | "timestamp" | null;
         updated_at: string | null;
         updated_precision: "date" | "timestamp" | null;
-    };
+    } & (
+        | {
+              kind: "file-column" | "item-assets-all" | "update" | "reply";
+              item_id: string;
+              asset_id: string;
+              update_id: string | null;
+              reply_id: string | null;
+          }
+        | {
+              kind: "external-document";
+              remote_provider: string;
+          }
+    );
 };
 export type HistoryEntry = {
     id: number;

@@ -2,6 +2,7 @@
 
 namespace Awove\Finance\History\Files;
 
+use Awove\Core\Imports\ExternalDocumentSource;
 use Awove\Core\Imports\LegacyPayload;
 use Awove\Core\Imports\Metadata;
 
@@ -10,8 +11,11 @@ final readonly class Source
 {
     private function __construct(public array $data) {}
 
-    public static function from(array $input): self
+    public static function from(#[\SensitiveParameter] array $input): self
     {
+        if (($input['kind'] ?? null) === 'external-document') {
+            return new self(ExternalDocumentSource::from($input)->data);
+        }
         $keys = ['role', 'board_id', 'asset_id', 'item_mapping_id', 'item_id', 'entry_mapping_id', 'kind', 'column_id', 'source_index', 'update_id', 'reply_id', 'author', 'source_created_at', 'source_updated_at'];
         Metadata::exact($input, $keys);
         abort_unless($input['role'] === 'finance-history-files' && in_array($input['kind'], ['file-column', 'item-assets-all', 'update', 'reply'], true), 422, 'Invalid Finance file source.');
@@ -44,6 +48,23 @@ final readonly class Source
         $input['author'] = $attribution['author'];
 
         return new self(array_replace(array_fill_keys($keys, null), $input));
+    }
+
+    public function isExternal(): bool
+    {
+        return $this->data['kind'] === 'external-document';
+    }
+
+    public function external(): ExternalDocumentSource
+    {
+        abort_unless($this->isExternal(), 422, 'An external document occurrence is required.');
+
+        return ExternalDocumentSource::from($this->data);
+    }
+
+    public function entryMappingId(): int
+    {
+        return $this->data[$this->isExternal() ? 'original_mapping_id' : 'entry_mapping_id'];
     }
 
     public static function precision(mixed $value): ?string
