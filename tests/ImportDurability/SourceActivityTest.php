@@ -251,3 +251,28 @@ it('retains an acknowledged commit through replay after a lost acknowledgement',
     $r = retainSourceActivity($f);
     expect($r['receipt']['state'])->toBe('verified')->and(Document::count())->toBe(1)->and(DocumentTransfer::count())->toBe(1);
 });
+
+it('rechecks a nested Contact company for a Lead-only provider match before releasing Core bytes', function () {
+    $f = sourceActivityFixture();
+    expect($f['source']['evidence']['provider_matches'])->toHaveCount(1)
+        ->and($f['source']['evidence']['interpreted_references'])->toBe([]);
+    $r = retainSourceActivity($f);
+    $document = Document::findOrFail($r['document_id']);
+    app(DocumentImporter::class)->authorizeRead($f['user'], $document);
+    $response = app(Documents::class)->download($f['user'], 'companies', $f['company']->id, $document);
+    $other = app(Identities::class)->create($f['user'], 'companies', ['name' => 'Galil Office']);
+    $counts = [Document::count(), DocumentTransfer::count(), Mapping::count(), Operation::count(), Activity::count(), Lead::count()];
+    $f['policy']->afterPayload = fn () => Contact::whereKey($f['contact']->id)->update(['company_id' => $other->id]);
+    $error = null;
+    ob_start();
+    try {
+        $response->sendContent();
+    } catch (StreamedResponseException $caught) {
+        $error = $caught->getInnerException();
+    } finally {
+        $bytes = ob_get_clean();
+    }
+    expect($bytes)->toBe('')->and($error)->toBeInstanceOf(HttpException::class)->and($error->getStatusCode())->toBe(409)
+        ->and([Document::count(), DocumentTransfer::count(), Mapping::count(), Operation::count(), Activity::count(), Lead::count()])->toBe($counts)
+        ->and($f['lead']->fresh()->contact_id)->toBe($f['contact']->id)->and($f['lead']->fresh()->company_id)->toBe($f['company']->id);
+});

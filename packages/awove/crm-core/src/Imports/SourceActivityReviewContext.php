@@ -77,6 +77,10 @@ final class SourceActivityReviewContext
             Gate::forUser($actor)->authorize('view', $target);
             $association = $target instanceof Lead ? ['contact_id' => $target->contact_id, 'company_id' => $target->company_id]
                 : ($target instanceof Contact ? ['company_id' => $target->getAttribute('company_id')] : []);
+            // A Lead's Contact can belong to a different Company from the Lead itself.
+            if ($target instanceof Lead && $target->contact_id !== null) {
+                $association['contact_company_id'] = Contact::findOrFail($target->contact_id)->getAttribute('company_id');
+            }
             foreach ($association as $key => $id) {
                 if ($id !== null) {
                     Gate::forUser($actor)->authorize('view', ($key === 'contact_id' ? Contact::class : Company::class)::findOrFail($id));

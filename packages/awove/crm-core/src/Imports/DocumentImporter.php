@@ -664,9 +664,12 @@ class DocumentImporter
             $association = [];
             if ($target instanceof Lead) {
                 $association = ['contact_id' => $target->contact_id, 'company_id' => $target->company_id];
-                foreach (['contact_id' => Contact::class, 'company_id' => Company::class] as $key => $model) {
-                    if ($target->$key !== null) {
-                        Gate::forUser($user)->authorize($write ? 'update' : 'view', $model::findOrFail($target->$key));
+                if ($target->contact_id !== null) {
+                    $association['contact_company_id'] = Contact::findOrFail($target->contact_id)->getAttribute('company_id');
+                }
+                foreach ($association as $key => $id) {
+                    if ($id !== null) {
+                        Gate::forUser($user)->authorize($write ? 'update' : 'view', ($key === 'contact_id' ? Contact::class : Company::class)::findOrFail($id));
                     }
                 }
             } elseif ($target instanceof Contact) {

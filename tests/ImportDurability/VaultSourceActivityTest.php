@@ -7,6 +7,8 @@ use Awove\Core\Imports\Mapping;
 use Awove\Core\Imports\Operation;
 use Awove\Core\Imports\SourceActivityOriginals;
 use Awove\Core\Models\Activity;
+use Awove\Core\Models\Company;
+use Awove\Core\Models\Contact;
 use Awove\Core\Models\Lead;
 use Awove\Core\Modules;
 use Awove\Core\Services\Identities;
@@ -23,6 +25,7 @@ use Awove\Vault\Records;
 use Awove\Vault\Riddle;
 use Awove\Vault\Rotation;
 use Awove\Vault\Unlocks;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Events\TransactionCommitted;
 use Illuminate\Foundation\Testing\RefreshDatabaseState;
 use Illuminate\Http\Request;
@@ -31,6 +34,7 @@ use Illuminate\Session\ArraySessionHandler;
 use Illuminate\Session\Store;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Storage;
@@ -351,3 +355,45 @@ it('emits zero export bytes when canonical custody becomes conflicted during the
         ->and($error->getInnerException()->getStatusCode())->toBe(409)
         ->and(Item::count())->toBe(1)->and(Operation::where('result_target_type', SourceEvents::TARGET_TYPE)->sole()->state)->toBe('verified');
 });
+
+it('rechecks a nested Contact company for a Lead-only provider match before releasing Vault bytes', function (bool $revokeCompany) {
+    $f = vsaFixture();
+    $other = app(Identities::class)->create($f['user'], 'companies', ['name' => 'Galil Office']);
+    if ($revokeCompany) {
+        Contact::whereKey($f['contact']->id)->update(['company_id' => $other->id]);
+    }
+    expect($f['context']['evidence']['provider_matches'])->toHaveCount(1)
+        ->and($f['context']['evidence']['interpreted_references'])->toBe([]);
+    vsaRetain($f);
+    expect(vsaRead($f)['originals'])->toBe($f['payload']);
+    $grant = UnlockGrant::sole()->getAttributes();
+    $counts = [Item::count(), Mapping::count(), Operation::count(), Activity::count(), Lead::count()];
+    $response = app(SourceEvents::class)->export($f['request'], $f['boundary'], $f['batch']['id'], $f['identity_map'], $f['board_map'], $f['context']);
+    $denied = false;
+    Gate::before(function ($user, $ability, $arguments) use ($other, &$denied) {
+        $target = $arguments[0] ?? null;
+
+        return $denied && $ability === 'view' && $target instanceof Company && $target->id === $other->id ? false : null;
+    });
+    $f['policy']->afterOriginal = function () use ($f, $other, $revokeCompany, &$denied) {
+        if ($revokeCompany) {
+            $denied = true;
+        } else {
+            Contact::whereKey($f['contact']->id)->update(['company_id' => $other->id]);
+        }
+    };
+    $error = null;
+    ob_start();
+    try {
+        ($response->getCallback())();
+    } catch (StreamedResponseException $caught) {
+        $error = $caught->getInnerException();
+    } finally {
+        $bytes = ob_get_clean();
+    }
+    expect($bytes)->toBe('')->and($error)->not->toBeNull()
+        ->and($error instanceof AuthorizationException ? 403 : $error?->getStatusCode())->toBe($revokeCompany ? 403 : 409)
+        ->and([Item::count(), Mapping::count(), Operation::count(), Activity::count(), Lead::count()])->toBe($counts)
+        ->and(UnlockGrant::sole()->getAttributes())->toBe($grant)
+        ->and($f['lead']->fresh()->contact_id)->toBe($f['contact']->id)->and($f['lead']->fresh()->company_id)->toBe($f['company']->id);
+})->with(['association changed' => false, 'company access revoked' => true]);
