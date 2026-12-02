@@ -1276,3 +1276,76 @@ it('activity Board selector refuses forged selector evidence before any source r
         ->and(Mapping::where('entity_type', 'activity-event')->count())->toBe(0)
         ->and(Operation::where('result_target_type', SourceEvents::TARGET_TYPE)->count())->toBe(0);
 })->with(['kind', 'nonnull item', 'extra evidence', 'metadata digest', 'null item selector', 'Board ID as item selector', 'missing unmatched flag', 'v1 extra selector fields']);
+
+it('counts accepted activity metadata in bounded chunks and still rejects a changed verified note', function () {
+    $this->freezeTime();
+    $f = maiFixture($this, 501);
+    $template = $f['manifest']['shards'][0];
+    $f['manifest']['shards'] = [];
+    foreach (array_chunk($f['contexts'], 100) as $index => $entries) {
+        $f['manifest']['shards'][$index] = [...$template, 'file' => sprintf('activity-%016x.json', $index + 2), 'page' => $index + 1,
+            'event_keys' => array_map(fn ($entry) => MondayActivityCatalog::key('2200', $entry['context']['metadata']['id']), $entries),
+            'request_keys' => array_column($entries, 'request_key')];
+        maiWriteBoardPage($f, $index, $entries);
+    }
+    maiWriteCatalog($f);
+    foreach ($f['contexts'] as $entry) {
+        $retained = app(SourceEvents::class)->preserve($f['request'], $f['boundary'], $f['batch']['id'], $f['identity_map'], $f['board_map'],
+            $entry['request_key'], $entry['context'], ['metadata' => $entry['context']['metadata'], 'data' => $f['payload']['data']]);
+        expect($retained['state'])->toBe('verified');
+    }
+    DB::enableQueryLog();
+    DB::flushQueryLog();
+    $status = app(MondayActivityImport::class)->status($f['request']);
+    $queries = array_column(DB::getQueryLog(), 'query');
+    DB::disableQueryLog();
+    expect($status)->toMatchArray(['total' => 501, 'accepted' => 501, 'pending' => 0])
+        ->and(count(array_filter($queries, fn ($sql) => str_contains($sql, 'current_database()'))))->toBeLessThan(40)
+        ->and(array_filter($queries, fn ($sql) => str_contains($sql, 'from "crm_import_operations"')))->toHaveCount(2)
+        ->and(array_filter($queries, fn ($sql) => str_contains($sql, 'from "vault_items"') && (str_contains($sql, 'encrypted_payload') || str_starts_with($sql, 'select *'))))->toBeEmpty()
+        ->and($f['client']->calls)->toBe(0);
+    Http::assertNothingSent();
+    DB::table('vault_items')->where('id', $retained['item_id'])->update(['version' => 2]);
+    try {
+        app(MondayActivityImport::class)->status($f['request']);
+        $this->fail('Changed accepted Note metadata was counted.');
+    } catch (HttpException $error) {
+        expect($error->getStatusCode())->toBe(409);
+    }
+    DB::table('vault_items')->where('id', $retained['item_id'])->update(['version' => 1]);
+    // Simulate a damaged database constraint: duplicate canonical receipts must still fail across chunks.
+    $duplicate = (array) DB::table('crm_import_operations')->where('batch_id', $f['batch']['id'])->where('result_target_type', SourceEvents::TARGET_TYPE)->orderBy('id')->first();
+    unset($duplicate['id']);
+    DB::statement('ALTER TABLE crm_import_operations DROP CONSTRAINT crm_import_operations_batch_id_request_key_unique');
+    DB::table('crm_import_operations')->insert($duplicate);
+    try {
+        app(MondayActivityImport::class)->status($f['request']);
+        $this->fail('A duplicate canonical receipt in a later chunk was counted.');
+    } catch (HttpException $error) {
+        expect($error->getStatusCode())->toBe(409);
+    }
+});
+
+it('rejects a saved activity frontier that disagrees with canonical accepted notes', function (string $change) {
+    $f = maiFixture($this, 1);
+    app(MondayActivityImport::class)->next(maiRequest($f, (string) Str::uuid()));
+    $path = $f['directory'].'/activity-progress-'.config('vault.monday_activity_catalog_sha256').'.json';
+    $state = json_decode(file_get_contents($path), true, 32, JSON_THROW_ON_ERROR);
+    $key = $f['manifest']['shards'][0]['event_keys'][0];
+    if ($change === 'missing native') {
+        DB::table('crm_import_operations')->where('id', $state['events'][$key]['receipt_id'])->update(['result_target_type' => 'core.company']);
+    } elseif ($change === 'receipt') {
+        $state['events'][$key]['receipt_id'] += 100000;
+    } elseif ($change === 'item') {
+        $state['events'][$key]['item_id'] = (string) Str::uuid();
+    } else {
+        $state['events'][$key] = ['state' => 'blocked', 'receipt_id' => null, 'item_id' => null, 'reason' => 'conflict'];
+    }
+    file_put_contents($path, json_encode($state, JSON_THROW_ON_ERROR));
+    try {
+        app(MondayActivityImport::class)->status($f['request']);
+        $this->fail('A contradictory recovery frontier was accepted.');
+    } catch (HttpException $error) {
+        expect($error->getStatusCode())->toBe(409)->and($f['client']->calls)->toBe(2);
+    }
+})->with(['missing native', 'receipt', 'item', 'blocked']);

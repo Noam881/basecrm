@@ -37,14 +37,14 @@ final class MondayActivityCatalog
         $this->path = PrivateFile::path('vault.monday_activity_catalog_file');
         $this->hash = Metadata::digest(config('vault.monday_activity_catalog_sha256'));
         $this->stamp = self::stamp($this->path);
-        $bytes = self::read($this->path, 4194304);
+        $bytes = self::read($this->path, 8388608);
         abort_unless($this->stamp === self::stamp($this->path), 503);
         abort_unless(hash_equals($this->hash, hash('sha256', $bytes)), 503);
         $m = json_decode($bytes, true, 32, JSON_THROW_ON_ERROR);
         Metadata::exact($m, ['version', 'approved', 'installation_id', 'boundary', 'provider', 'account_id', 'api_version', 'code_revision', 'mapping_revision', 'plan_revision', 'batch_key', 'identity_mapping_id', 'total', 'shards']);
         abort_unless(in_array($m['version'], [1, 2], true) && $m['approved'] === true && $m['installation_id'] === Installation::manifest()['id']
             && $m['provider'] === 'monday' && $m['api_version'] === ReadOnlyClient::API_VERSION && $m['boundary'] === Runtime::current()['boundary']
-            && is_int($m['identity_mapping_id']) && $m['identity_mapping_id'] > 0 && is_int($m['total']) && $m['total'] > 0 && $m['total'] <= 25000
+            && is_int($m['identity_mapping_id']) && $m['identity_mapping_id'] > 0 && is_int($m['total']) && $m['total'] > 0 && $m['total'] <= 50000
             && is_array($m['shards']) && array_is_list($m['shards']) && count($m['shards']) > 0 && count($m['shards']) <= 5000
             && is_string($m['code_revision']) && preg_match('/^[a-f0-9]{40}$/D', $m['code_revision']), 503);
         Metadata::opaque($m['account_id']);
@@ -189,6 +189,28 @@ final class MondayActivityCatalog
         $this->data();
 
         return array_keys($this->index);
+    }
+
+    /** A bounded metadata lookup keeps current configuration and runtime checks around the whole chunk. */
+    public function locators(array $keys): array
+    {
+        abort_unless(array_is_list($keys) && count($keys) <= 500, 503);
+        foreach ($keys as $key) {
+            Metadata::digest($key);
+        }
+        $m = $this->data();
+        $result = [];
+        foreach ($keys as $key) {
+            $result[$key] = null;
+            if (isset($this->index[$key])) {
+                $page = $this->index[$key];
+                $position = array_search($key, $m['shards'][$page]['event_keys'], true);
+                $result[$key] = ['page' => $page, 'request_key' => $m['shards'][$page]['request_keys'][$position]];
+            }
+        }
+        $this->current();
+
+        return $result;
     }
 
     public function hash(): string
