@@ -51,7 +51,7 @@ final class MondayActivityImport
                 abort_if(collect($progress->state['jobs'])->contains(fn ($j) => $j['state'] === 'running'), 409);
                 $page = null;
                 foreach ($m['shards'] as $index => $shard) {
-                    if (array_diff($shard['event_keys'], array_keys($progress->state['events'])) !== []) {
+                    if (array_diff_key(array_fill_keys($shard['event_keys'], true), $progress->state['events']) !== []) {
                         $page = $index;
                         break;
                     }
@@ -203,12 +203,7 @@ final class MondayActivityImport
     {
         $this->actor($request);
         $m = $this->catalog->data();
-        $native = $this->acceptedMetadata();
-        foreach ($progress->state['events'] as $eventKey => $saved) {
-            abort_unless($saved['state'] !== 'verified' || isset($native[$eventKey]) && $native[$eventKey]['receipt_id'] === $saved['receipt_id'] && $native[$eventKey]['item_id'] === $saved['item_id'], 409);
-            abort_if($saved['state'] === 'blocked' && isset($native[$eventKey]), 409);
-        }
-        $accepted = count($native);
+        $accepted = $this->acceptedCount($progress->state['events']);
         $blocked = count(array_filter($progress->state['events'], fn ($e) => $e['state'] === 'blocked'));
         $running = collect($progress->state['jobs'])->filter(fn ($j) => $j['state'] === 'running')->keys()->first();
 
@@ -221,29 +216,42 @@ final class MondayActivityImport
     }
 
     /** Counts are canonical native metadata, not claims made by the recoverable frontier file. */
-    private function acceptedMetadata(): array
+    private function acceptedCount(array $savedEvents): int
     {
         $m = $this->catalog->data();
-        $ops = Operation::where('batch_id', $m['batch_key'])->where('state', 'verified')->where('result_target_type', SourceEvents::TARGET_TYPE)->get();
-        $maps = Mapping::whereIn('id', $ops->pluck('mapping_id'))->get()->keyBy('id');
-        $items = Item::whereIn('id', $ops->pluck('result_target_id'))->get(['id', 'installation_id', 'type', 'level', 'version', 'contact_id', 'company_id', 'created_by', 'updated_by'])->keyBy('id');
-        $identity = Mapping::findOrFail($m['identity_mapping_id']);
-        $result = [];
-        foreach ($ops as $op) {
-            $map = $maps[$op->mapping_id] ?? null;
-            $item = $items[$op->result_target_id] ?? null;
-            abort_unless($map && $item && $map->state === 'verified' && $map->boundary === $m['boundary'] && $map->provider === 'monday' && $map->source_account === $m['account_id']
-                && $map->entity_type === 'activity-event' && $map->target_role === SourceActivityLedger::TARGET_ROLE && $map->relation_key === SourceActivityLedger::RELATION_KEY
-                && $map->target_type === SourceEvents::TARGET_TYPE && $map->target_id === $item->id && $item->installation_id === $m['installation_id']
-                && $item->type === 'note' && $item->level === 1 && $item->version === 1 && $item->contact_id === null && $item->company_id === (int) $identity->target_id
-                && $item->created_by === $op->actor_id && $item->updated_by === $op->actor_id, 409);
-            $key = MondayActivityCatalog::key($map->board_id, $map->entity_id);
-            $locator = $this->catalog->locator($key);
-            abort_unless($locator && $locator['request_key'] === $op->request_key && ! isset($result[$key]), 409);
-            $result[$key] = ['receipt_id' => (int) $op->id, 'item_id' => $item->id];
+        $identity = Mapping::select(['id', 'target_id'])->findOrFail($m['identity_mapping_id']);
+        $seen = [];
+        Operation::where('batch_id', $m['batch_key'])->where('state', 'verified')->where('result_target_type', SourceEvents::TARGET_TYPE)
+            ->select(['id', 'mapping_id', 'result_target_id', 'request_key', 'actor_id'])->chunkById(500, function ($ops) use ($m, $identity, $savedEvents, &$seen): void {
+                $maps = Mapping::whereIn('id', $ops->pluck('mapping_id'))->get(['id', 'state', 'boundary', 'provider', 'source_account', 'entity_type', 'target_role', 'relation_key', 'target_type', 'target_id', 'board_id', 'entity_id'])->keyBy('id');
+                $items = Item::whereIn('id', $ops->pluck('result_target_id'))->get(['id', 'installation_id', 'type', 'level', 'version', 'contact_id', 'company_id', 'created_by', 'updated_by'])->keyBy('id');
+                $keys = [];
+                foreach ($ops as $op) {
+                    $map = $maps[$op->mapping_id] ?? null;
+                    $item = $items[$op->result_target_id] ?? null;
+                    abort_unless($map && $item && $map->state === 'verified' && $map->boundary === $m['boundary'] && $map->provider === 'monday' && $map->source_account === $m['account_id']
+                        && $map->entity_type === 'activity-event' && $map->target_role === SourceActivityLedger::TARGET_ROLE && $map->relation_key === SourceActivityLedger::RELATION_KEY
+                        && $map->target_type === SourceEvents::TARGET_TYPE && $map->target_id === $item->id && $item->installation_id === $m['installation_id']
+                        && $item->type === 'note' && $item->level === 1 && $item->version === 1 && $item->contact_id === null && $item->company_id === (int) $identity->target_id
+                        && $item->created_by === $op->actor_id && $item->updated_by === $op->actor_id, 409);
+                    $keys[$op->id] = MondayActivityCatalog::key($map->board_id, $map->entity_id);
+                }
+                $locators = $this->catalog->locators(array_values($keys));
+                foreach ($ops as $op) {
+                    $key = $keys[$op->id];
+                    $locator = $locators[$key];
+                    abort_unless($locator && $locator['request_key'] === $op->request_key && ! isset($seen[$key]), 409);
+                    $saved = $savedEvents[$key] ?? null;
+                    abort_unless($saved === null || $saved['state'] === 'verified' && $saved['receipt_id'] === (int) $op->id && $saved['item_id'] === $items[$op->result_target_id]->id, 409);
+                    $seen[$key] = true;
+                }
+            });
+        foreach ($savedEvents as $key => $saved) {
+            abort_unless($saved['state'] !== 'verified' || isset($seen[$key]), 409);
+            abort_if($saved['state'] === 'blocked' && isset($seen[$key]), 409);
         }
 
-        return $result;
+        return count($seen);
     }
 
     private function blockPending(MondayActivityProgress $progress, int $page, string $reason): void

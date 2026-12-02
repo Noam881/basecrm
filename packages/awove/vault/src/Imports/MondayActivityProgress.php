@@ -32,7 +32,7 @@ final class MondayActivityProgress
             $this->path = $directory.'/activity-progress-'.$hash.'.json';
             $this->owned = $this->stat($this->path, false);
             $this->state = $this->owned === null ? ['version' => 1, 'catalog' => $hash, 'events' => [], 'jobs' => []]
-                : json_decode(file_get_contents($this->path, false, null, 0, 8388609), true, 32, JSON_THROW_ON_ERROR);
+                : json_decode(file_get_contents($this->path, false, null, 0, 16777217), true, 32, JSON_THROW_ON_ERROR);
             $this->validate($catalog);
 
             return $work($this);
@@ -46,7 +46,7 @@ final class MondayActivityProgress
     {
         $this->validate($catalog);
         $bytes = json_encode($this->state, JSON_THROW_ON_ERROR);
-        abort_unless(strlen($bytes) <= 8388608, 503);
+        abort_unless(strlen($bytes) <= 16777216, 503);
         $current = $this->stat($this->path, false);
         abort_unless($current === $this->owned, 409);
         $temporary = dirname($this->path).'/.activity-progress-'.bin2hex(random_bytes(16));
@@ -107,7 +107,7 @@ final class MondayActivityProgress
             return null;
         }
         abort_unless(($s['mode'] & 0170000) === 0100000 && ($s['mode'] & 0077) === 0 && $s['uid'] === posix_geteuid() && $s['nlink'] === 1
-            && realpath($path) === $path && $s['size'] <= 8388608, 503);
+            && realpath($path) === $path && $s['size'] <= 16777216, 503);
 
         return array_intersect_key($s, array_flip(['dev', 'ino', 'mode', 'nlink', 'uid', 'size', 'mtime', 'ctime']));
     }
