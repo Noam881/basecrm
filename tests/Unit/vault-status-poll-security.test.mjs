@@ -238,6 +238,255 @@ test("Vault status failures belong to their original poll, including navigation"
     );
 
     await t.test(
+        "an optional activity failure wipes content and preserves a safe global reason",
+        async () => {
+            const initial = status();
+            globalThis.fetch = async () => response(200, initial);
+            let wipes = 0;
+            const app = mount(() => {
+                wipes++;
+            });
+            try {
+                await settled();
+                const next = grant();
+                const before = wipes;
+                globalThis.fetch = async () =>
+                    new Response("<html>fictional-secret-token</html>", {
+                        status: 503,
+                        headers: {
+                            "X-Arbitrary-Secret": "fictional-secret-header",
+                        },
+                    });
+                await assert.rejects(
+                    security.request(
+                        "/vault/api/imports/monday/activity?private=fictional-secret-query",
+                        "GET",
+                        undefined,
+                        true,
+                    ),
+                );
+                assert.equal(security.isUnlocked(), false);
+                assert.equal(wipes, before + 1);
+                assert.deepEqual(security.vaultFailure.value, {
+                    service: "ACTIVITY_STATUS",
+                    status: 503,
+                });
+                assert.equal(
+                    JSON.stringify(security.vaultFailure.value).includes(
+                        "fictional",
+                    ),
+                    false,
+                );
+                globalThis.fetch = async () => response(503, {});
+                await assert.rejects(security.refreshStatus());
+                assert.equal(
+                    security.vaultFailure.value.service,
+                    "ACTIVITY_STATUS",
+                );
+                globalThis.fetch = async () => response(200, next);
+                await security.refreshStatus();
+                assert.equal(security.isUnlocked(), false);
+                assert.equal(
+                    security.vaultFailure.value.service,
+                    "ACTIVITY_STATUS",
+                );
+                grant();
+                assert.equal(security.vaultFailure.value, null);
+            } finally {
+                app.unmount();
+            }
+        },
+    );
+
+    await t.test(
+        "an obsolete poll cannot replace the current lock reason",
+        async () => {
+            grant();
+            const prior = deferred();
+            globalThis.fetch = async () => prior.promise;
+            const pending = security.refreshStatus();
+            globalThis.fetch = async () => response(403, {});
+            await assert.rejects(
+                security.request(
+                    "/vault/api/board-history",
+                    "GET",
+                    undefined,
+                    true,
+                ),
+            );
+            const currentReason = security.vaultFailure.value;
+            prior.resolve(
+                response(503, { message: "fictional private message" }),
+            );
+            await pending;
+            assert.deepEqual(security.vaultFailure.value, currentReason);
+            assert.deepEqual(currentReason, {
+                service: "BOARD_HISTORY_STATUS",
+                status: 403,
+            });
+        },
+    );
+
+    await t.test(
+        "stale protected errors keep fail-closed semantics without replacing a newer reason",
+        async () => {
+            grant();
+            const prior = deferred();
+            globalThis.fetch = async () => prior.promise;
+            const pending = security.request(
+                "/vault/api/imports/monday/activity",
+            );
+            grant();
+            globalThis.fetch = async () => response(423, {});
+            await assert.rejects(
+                security.request("/vault/api/imports/monday/boards"),
+            );
+            prior.resolve(response(503, {}));
+            await assert.rejects(pending);
+            assert.equal(security.isUnlocked(), false);
+            assert.deepEqual(security.vaultFailure.value, {
+                service: "BOARD_STATUS",
+                status: 423,
+            });
+        },
+    );
+
+    await t.test(
+        "diagnostic aliases never retain record identifiers or unknown paths",
+        async () => {
+            for (const [url, service] of [
+                [
+                    "/vault/api/items/fictional-private-id/content",
+                    "ITEM_CONTENT",
+                ],
+                ["/vault/api/unknown/fictional-private-id", "UNKNOWN"],
+                ["__proto__", "UNKNOWN"],
+            ]) {
+                grant();
+                globalThis.fetch = async () =>
+                    response(404, { token: "fictional" });
+                await assert.rejects(security.request(url));
+                assert.deepEqual(security.vaultFailure.value, {
+                    service,
+                    status: 404,
+                });
+            }
+        },
+    );
+
+    await t.test(
+        "a normal manual lock clears a previous failure reason",
+        async () => {
+            grant();
+            globalThis.fetch = async () => response(503, {});
+            await assert.rejects(security.request("/vault/api/options"));
+            assert.equal(security.vaultFailure.value.service, "OPTIONS");
+            globalThis.fetch = async () =>
+                response(200, {
+                    ...status(),
+                    unlocked: false,
+                    expires_at: null,
+                });
+            await security.lockVault();
+            assert.equal(security.isUnlocked(), false);
+            assert.equal(security.vaultFailure.value, null);
+        },
+    );
+
+    await t.test(
+        "a current server lock explains an early loss of the live grant",
+        async () => {
+            const next = grant();
+            globalThis.fetch = async () =>
+                response(200, { ...next, unlocked: false });
+            await security.refreshStatus();
+            assert.equal(security.isUnlocked(), false);
+            assert.deepEqual(security.vaultFailure.value, {
+                service: "AUTH_STATUS",
+                status: 200,
+            });
+            globalThis.fetch = async () => response(200, next);
+            await security.refreshStatus();
+            assert.equal(security.isUnlocked(), false);
+            assert.equal(security.vaultFailure.value.status, 200);
+        },
+    );
+
+    await t.test(
+        "a Return remount still observes the server locking a live grant",
+        async () => {
+            const next = grant();
+            globalThis.fetch = async () => response(200, next);
+            const previous = mount();
+            await settled();
+            previous.unmount();
+            const poll = deferred();
+            globalThis.fetch = async () => poll.promise;
+            const current = mount();
+            try {
+                assert.equal(
+                    security.isUnlocked(),
+                    false,
+                    "the remount is not ready yet",
+                );
+                poll.resolve(response(200, { ...next, unlocked: false }));
+                await settled();
+                assert.equal(security.isUnlocked(), false);
+                assert.deepEqual(security.vaultFailure.value, {
+                    service: "AUTH_STATUS",
+                    status: 200,
+                });
+            } finally {
+                current.unmount();
+            }
+        },
+    );
+
+    await t.test(
+        "an obsolete server-lock response cannot replace a fresh grant or current reason",
+        async () => {
+            grant();
+            const prior = deferred();
+            globalThis.fetch = async () => prior.promise;
+            const pending = security.refreshStatus();
+            const next = grant();
+            prior.resolve(response(200, { ...next, unlocked: false }));
+            await pending;
+            assert.equal(security.isUnlocked(), true);
+            assert.equal(security.vaultFailure.value, null);
+
+            const older = deferred();
+            globalThis.fetch = async () => older.promise;
+            const obsolete = security.refreshStatus();
+            globalThis.fetch = async () => response(503, {});
+            await assert.rejects(
+                security.request("/vault/api/imports/monday/activity"),
+            );
+            older.resolve(response(200, { ...next, unlocked: false }));
+            await obsolete;
+            assert.deepEqual(security.vaultFailure.value, {
+                service: "ACTIVITY_STATUS",
+                status: 503,
+            });
+        },
+    );
+
+    await t.test(
+        "normal expiry and an initially locked status do not create a failure notice",
+        async () => {
+            const next = grant();
+            elapsed = 300001;
+            globalThis.fetch = async () =>
+                response(200, { ...next, unlocked: false });
+            await security.refreshStatus();
+            assert.equal(security.isUnlocked(), false);
+            assert.equal(security.vaultFailure.value, null);
+            await security.refreshStatus();
+            assert.equal(security.vaultFailure.value, null);
+        },
+    );
+
+    await t.test(
         "ignoring an old failure never extends the original 300-second deadline",
         async () => {
             const prior = deferred();

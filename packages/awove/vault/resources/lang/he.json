@@ -282,5 +282,14 @@
     "Protected board history is unavailable.": "היסטוריית הלוחות המוגנת אינה זמינה.",
     "All approved board discussions have been retained.": "כל דיוני הלוחות המאושרים נשמרו.",
     "All approved discussion images have been retained.": "כל תמונות הדיונים המאושרות נשמרו.",
-    "Continue pauses when the unlock is close to expiring.": "ההמשך מושהה כשזמן פתיחת הכספת עומד להסתיים."
+    "Continue pauses when the unlock is close to expiring.": "ההמשך מושהה כשזמן פתיחת הכספת עומד להסתיים.",
+    "The Vault was locked because {service} could not be verified. Sensitive content was cleared.": "הכספת ננעלה משום שלא ניתן היה לאמת את השירות: {service}. התוכן הרגיש נוקה.",
+    "Support code": "קוד תמיכה",
+    "Vault authentication": "אימות הכספת",
+    "Activity history": "היסטוריית פעילות",
+    "Board history": "היסטוריית לוחות",
+    "Monday import": "ייבוא מ־Monday",
+    "Monday workdocs": "מסמכי Monday",
+    "Source history": "היסטוריית המקור",
+    "Vault access": "גישה לכספת"
 }

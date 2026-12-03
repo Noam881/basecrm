@@ -1,4 +1,10 @@
-import { expect, test, type Page, type Route } from "@playwright/test";
+import {
+    expect,
+    test,
+    type BrowserContext,
+    type Page,
+    type Route,
+} from "@playwright/test";
 import { execFileSync } from "node:child_process";
 import { mkdir } from "node:fs/promises";
 import { findMailLink, inboxIds, signInVault } from "./vault-login";
@@ -31,10 +37,29 @@ async function status(page: Page) {
     expect(response.status()).toBe(200);
     return response.json();
 }
+async function observeVaultNotifications(context: BrowserContext) {
+    await context.addInitScript(() => {
+        const state = window as unknown as { vaultChannelMessages: unknown[] };
+        state.vaultChannelMessages = [];
+        const post = BroadcastChannel.prototype.postMessage;
+        BroadcastChannel.prototype.postMessage = function (
+            this: BroadcastChannel,
+            message: unknown,
+        ) {
+            if (this.name === "basecrm-vault-lock")
+                state.vaultChannelMessages.push(structuredClone(message));
+            return post.call(this, message);
+        };
+    });
+}
 async function unlock(
     page: Page,
     language: "en" | "he",
-    options: { wrongAnswer?: boolean; staleStatusFailure?: boolean } = {},
+    options: {
+        wrongAnswer?: boolean;
+        staleStatusFailure?: boolean;
+        onReturn?: (confirmation: Page) => Promise<void>;
+    } = {},
 ) {
     const he = language === "he";
     await page
@@ -225,6 +250,7 @@ async function unlock(
         issued_at: window.issued_at,
         expires_at: window.expires_at,
     });
+    await options.onReturn?.(confirmation);
     expect(additionalAuthMutations).toEqual([]);
     await confirmation.close();
     await page.bringToFront();
@@ -266,19 +292,7 @@ test("administrator Vault email and passphrase retain the same unlock through Re
     page.setDefaultTimeout(8000);
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
-    await context.addInitScript(() => {
-        const state = window as unknown as { vaultChannelMessages: unknown[] };
-        state.vaultChannelMessages = [];
-        const post = BroadcastChannel.prototype.postMessage;
-        BroadcastChannel.prototype.postMessage = function (
-            this: BroadcastChannel,
-            message: unknown,
-        ) {
-            if (this.name === "basecrm-vault-lock")
-                state.vaultChannelMessages.push(structuredClone(message));
-            return post.call(this, message);
-        };
-    });
+    await observeVaultNotifications(context);
     await signInVault(page, fixture.email, origin);
     await page.goto(`${origin}/vault`);
     const initial = await status(page);
@@ -428,7 +442,7 @@ test("administrator Vault email and passphrase retain the same unlock through Re
     await field.getByRole("button", { name: "הצגת הערך", exact: true }).click();
     await expect(field.locator("pre")).toHaveText(marker);
     const evidence =
-        "storage/app/private/acceptance-evidence/vault-email-riddle-return-20261203";
+        "storage/app/private/acceptance-evidence/vault-failure-diagnostics-20261203";
     await mkdir(evidence, { recursive: true, mode: 0o700 });
     await field
         .getByRole("button", { name: "הסתרת הערך", exact: true })
@@ -448,5 +462,156 @@ test("administrator Vault email and passphrase retain the same unlock through Re
             () => document.documentElement.scrollWidth <= innerWidth,
         ),
     ).toBe(true);
+    expect(errors).toEqual([]);
+});
+
+test("a current Activity service failure after real email and passphrase unlock clears sensitive content and explains the lock", async ({
+    page,
+    context,
+}, info) => {
+    test.setTimeout(90000);
+    page.setDefaultTimeout(8000);
+    const he = info.project.name === "mobile";
+    const base = he ? hebrew : origin;
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    context.on("page", (tab) =>
+        tab.on("pageerror", (error) => errors.push(error.message)),
+    );
+    await observeVaultNotifications(context);
+    // Only the deployment-owned panel flag is fictional. Authentication,
+    // confirmation, factor and the actual Return link still use local HTTP.
+    await context.route(`${base}/vault`, async (route) => {
+        if (route.request().headers()["x-inertia"] !== "true")
+            return route.continue();
+        const response = await route.fetch();
+        expect(response.status()).toBe(200);
+        const initial = await response.json();
+        expect(initial.component).toBe("Vault/Index");
+        await route.fulfill({
+            response,
+            json: {
+                ...initial,
+                props: { ...initial.props, monday_activity_import: true },
+            },
+        });
+    });
+    let captured!: () => void;
+    let release!: () => void;
+    const activityRequested = new Promise<void>(
+        (resolve) => (captured = resolve),
+    );
+    const activityFailure = new Promise<void>((resolve) => (release = resolve));
+    let activityCalls = 0;
+    const rawFailure = "FICTIONAL_BACKEND_DETAILS_MUST_NOT_BE_SHOWN";
+    await context.route(
+        `${base}/vault/api/imports/monday/activity`,
+        async (route) => {
+            expect(route.request().method()).toBe("GET");
+            activityCalls++;
+            expect(activityCalls).toBe(1);
+            captured();
+            await activityFailure;
+            await route.fulfill({ status: 503, json: { message: rawFailure } });
+        },
+    );
+    await signInVault(page, fixture.email, origin);
+    await page.goto(`${base}/vault`);
+    try {
+        await unlock(page, he ? "he" : "en", {
+            onReturn: async (confirmation) => {
+                await activityRequested;
+                const issued = await status(confirmation);
+                expect(issued.unlocked).toBe(true);
+                await confirmation
+                    .getByRole("button", {
+                        name: he ? "פריט חדש בכספת" : "New Vault item",
+                        exact: true,
+                    })
+                    .click();
+                const form = confirmation.locator(
+                    'section[aria-labelledby="vault-item-title"] form',
+                );
+                const secret = form
+                    .getByLabel(he ? "ערך השדה" : "Field value", {
+                        exact: true,
+                    })
+                    .nth(2);
+                const marker = "FICTIONAL_CURRENT_ACTIVITY_FAILURE_SECRET";
+                await secret.fill(marker);
+                await expect(secret).toHaveValue(marker);
+                const failed = confirmation.waitForResponse(
+                    (response) =>
+                        response.url() ===
+                            `${base}/vault/api/imports/monday/activity` &&
+                        response.status() === 503,
+                );
+                release();
+                // Locking aborts sensitive fetches, including this request's
+                // body. The response and the rendered lock are the boundary.
+                await failed;
+                await expect(form).toHaveCount(0);
+                await expect(
+                    confirmation.getByRole("button", {
+                        name: he ? "נעילת הכספת" : "Lock Vault",
+                        exact: true,
+                    }),
+                ).toHaveCount(0);
+                await expect(
+                    confirmation.getByRole("button", {
+                        name: he ? "פתיחת הכספת" : "Unlock Vault",
+                        exact: true,
+                    }),
+                ).toBeVisible();
+                const notice = confirmation.locator("[data-vault-failure]");
+                await expect(notice).toHaveCount(1);
+                await expect(notice).toHaveAttribute("role", "alert");
+                await expect(notice).toContainText(
+                    he
+                        ? "הכספת ננעלה משום שלא ניתן היה לאמת את השירות: היסטוריית פעילות. התוכן הרגיש נוקה."
+                        : "The Vault was locked because Activity history could not be verified. Sensitive content was cleared.",
+                );
+                await expect(notice).toContainText("VLT_ACTIVITY_STATUS_503");
+                expect(await confirmation.content()).not.toContain(rawFailure);
+                expect(
+                    await confirmation
+                        .locator("input, textarea")
+                        .evaluateAll(
+                            (nodes, value) =>
+                                nodes.some((node) =>
+                                    (node as HTMLInputElement).value.includes(
+                                        value,
+                                    ),
+                                ),
+                            marker,
+                        ),
+                ).toBe(false);
+                expect(await status(confirmation)).toMatchObject({
+                    unlocked: true,
+                    issued_at: issued.issued_at,
+                    expires_at: issued.expires_at,
+                });
+                const polled = confirmation.waitForResponse(
+                    (response) =>
+                        response.url() === `${base}/vault/api/auth/status` &&
+                        response.status() === 200,
+                );
+                await confirmation.evaluate(() =>
+                    document.dispatchEvent(new Event("visibilitychange")),
+                );
+                await (await polled).finished();
+                await expect(
+                    confirmation.getByRole("button", {
+                        name: he ? "פתיחת הכספת" : "Unlock Vault",
+                        exact: true,
+                    }),
+                ).toBeVisible();
+                await expect(notice).toBeVisible();
+            },
+        });
+    } finally {
+        release();
+    }
+    expect(activityCalls).toBe(1);
     expect(errors).toEqual([]);
 });

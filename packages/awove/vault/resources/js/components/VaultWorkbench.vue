@@ -14,6 +14,7 @@ import type {
     TableRow,
 } from "../../../../crm-core/resources/js/components/table/types";
 import VaultUnlock from "./VaultUnlock.vue";
+import VaultFailureNotice from "./VaultFailureNotice.vue";
 import {
     currentGeneration,
     downloadFile,
@@ -673,6 +674,10 @@ onBeforeUnmount(() => {
                 }}
             </p>
         </section>
+        <VaultFailureNotice
+            v-if="!security.unlocked.value && security.failure.value"
+            :failure="security.failure.value"
+        />
         <p v-if="error" class="crm-notice" role="alert">{{ error }}</p>
         <ul v-if="Object.keys(errors).length" class="crm-notice" role="alert">
             <li v-for="(messages, key) in errors" :key="key">
@@ -683,6 +688,7 @@ onBeforeUnmount(() => {
         <p v-if="busy" role="status">{{ t("Working…") }}</p>
         <VaultUnlock
             v-if="authVisible"
+            :show-failure-notice="false"
             @close="closeAuth"
             @unlocked="unlocked"
         />
