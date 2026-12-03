@@ -180,6 +180,73 @@ function vbdRead(array $f): array
     return app(Notes::class)->entry($f['request'], $f['boundary'], $f['batch']['id'], $f['identity'], $f['plan']->source($f['thread'])->data);
 }
 
+function vbdHttpUnlock($test, array $f): array
+{
+    $test->actingAs($f['user'])->withSession(['board_history_fixture' => true]);
+    $test->withCredentials()->withCookie(config('session.cookie'), app('session.store')->getId());
+    $start = $test->postJson('/vault/api/auth/email-start', [])->assertOk()->json();
+    $notice = Notification::sent($f['user'], EmailChallenge::class)->last();
+    parse_str(parse_url($notice->url, PHP_URL_FRAGMENT), $fragment);
+    $test->postJson('/vault/api/auth/email', ['challenge_id' => $start['challenge_id'], 'token' => $fragment['token']])->assertOk();
+
+    return $test->postJson('/vault/api/auth/factor', ['challenge_id' => $start['challenge_id'], 'answer' => 'Fictional shared phrase'])->assertOk()->json();
+}
+
+it('returns empty board history over HTTP before the approved plan has an import batch without locking the genuine grant', function () {
+    $f = vbdFixture($this->boardDir);
+    $data = $f['plan']->data;
+    $data['batch_key'] = (string) Str::uuid();
+    $path = config('vault.monday_board_plan_file');
+    file_put_contents($path, json_encode($data, JSON_THROW_ON_ERROR));
+    config(['vault.monday_board_plan_sha256' => hash_file('sha256', $path)]);
+    expect(Batch::whereKey($data['batch_key'])->exists())->toBeFalse();
+    $grant = vbdHttpUnlock($this, $f);
+    $counts = [Batch::count(), Mapping::count(), Operation::count(), Item::count(), Attachment::count()];
+
+    $this->getJson('/vault/api/board-history')->assertOk()->assertExactJson(['entries' => [], 'next_after' => null])
+        ->assertHeader('X-BaseCRM-Vault-API', 'failure-diagnostics-v1');
+    expect([Batch::count(), Mapping::count(), Operation::count(), Item::count(), Attachment::count()])->toBe($counts)
+        ->and(Batch::whereKey($data['batch_key'])->exists())->toBeFalse();
+    $this->getJson('/vault/api/auth/status')->assertOk()->assertJsonPath('unlocked', true)
+        ->assertJsonPath('issued_at', $grant['issued_at'])->assertJsonPath('expires_at', $grant['expires_at']);
+    Http::assertNothingSent();
+
+    $this->postJson('/vault/api/board-history/999999/entry', [])->assertNotFound();
+    $this->travel(301)->seconds();
+    $this->getJson('/vault/api/board-history')->assertStatus(423);
+});
+
+it('keeps an unimported board history empty while preserving permission and plan integrity failures', function () {
+    $f = vbdFixture($this->boardDir);
+    vbdHttpUnlock($this, $f);
+    $this->getJson('/vault/api/board-history')->assertOk()->assertExactJson(['entries' => [], 'next_after' => null]);
+    $path = config('vault.monday_board_plan_file');
+    $bytes = file_get_contents($path);
+    file_put_contents($path, $bytes.' ');
+    $this->getJson('/vault/api/board-history')->assertStatus(503);
+    file_put_contents($path, $bytes);
+    Mapping::whereKey($f['board'])->update(['target_id' => (string) ($f['company']->id + 1)]);
+    $this->getJson('/vault/api/board-history')->assertStatus(409);
+    Mapping::whereKey($f['board'])->update(['target_id' => (string) $f['company']->id]);
+    $f['user']->revokePermissionTo('imports.manage');
+    // Permission changes invalidate the old grant before the context is read.
+    $this->getJson('/vault/api/board-history')->assertStatus(423);
+    $f['user']->roles()->where('name', 'Administrator')->firstOrFail()->revokePermissionTo('imports.manage');
+    expect($f['user']->fresh()->can('imports.manage'))->toBeFalse();
+    vbdHttpUnlock($this, $f);
+    $this->getJson('/vault/api/board-history')->assertForbidden();
+});
+
+it('does not conceal a missing accepted board-history item as an empty pre-import history', function () {
+    $f = vbdFixture($this->boardDir);
+    $saved = vbdPreserve($f);
+    expect($saved['state'])->toBe('verified');
+    vbdHttpUnlock($this, $f);
+    $this->getJson('/vault/api/board-history')->assertOk()->assertJsonCount(1, 'entries');
+    DB::table('vault_items')->where('id', $saved['item_id'])->delete();
+    $this->getJson('/vault/api/board-history')->assertNotFound();
+});
+
 function vbdTransport(array $f, ?Closure $alter = null): Source
 {
     $transport = new class($f, $alter) extends MondaySource
