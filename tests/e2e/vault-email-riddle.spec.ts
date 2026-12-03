@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page, type Route } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 import { mkdir } from "node:fs/promises";
 import { findMailLink, inboxIds, signInVault } from "./vault-login";
@@ -31,7 +31,11 @@ async function status(page: Page) {
     expect(response.status()).toBe(200);
     return response.json();
 }
-async function unlock(page: Page, language: "en" | "he", wrongAnswer = false) {
+async function unlock(
+    page: Page,
+    language: "en" | "he",
+    options: { wrongAnswer?: boolean; staleStatusFailure?: boolean } = {},
+) {
     const he = language === "he";
     await page
         .getByRole("button", {
@@ -93,7 +97,7 @@ async function unlock(page: Page, language: "en" | "he", wrongAnswer = false) {
         name: he ? "פתיחה ל־300 שניות" : "Unlock for 300 seconds",
         exact: true,
     });
-    if (wrongAnswer) {
+    if (options.wrongAnswer) {
         await answer.fill("A deliberately wrong fictional answer");
         const failed = confirmation.waitForResponse(
             (response) =>
@@ -105,6 +109,38 @@ async function unlock(page: Page, language: "en" | "he", wrongAnswer = false) {
         expect((await status(confirmation)).unlocked).toBe(false);
     }
     await answer.fill(fixture.answer);
+    const statusRoute = "**/vault/api/auth/status";
+    let releaseStaleStatus: (() => void) | undefined;
+    let staleStatusHandler: ((route: Route) => Promise<void>) | undefined;
+    if (options.staleStatusFailure) {
+        // Keep a real pre-factor status poll in flight across the Return link.
+        // Only its obsolete failure is injected; email/factor/navigation remain real HTTP.
+        let captured!: () => void;
+        const received = new Promise<void>((resolve) => (captured = resolve));
+        const release = new Promise<void>(
+            (resolve) => (releaseStaleStatus = resolve),
+        );
+        let held = false;
+        staleStatusHandler = async (route) => {
+            if (held) return route.continue();
+            held = true;
+            const prior = await route.fetch();
+            expect(prior.status()).toBe(200);
+            expect((await prior.json()).unlocked).toBe(false);
+            captured();
+            await release;
+            await route.fulfill({
+                status: 503,
+                json: { message: "Fictional obsolete status failure." },
+            });
+        };
+        await confirmation.route(statusRoute, staleStatusHandler);
+        await confirmation.bringToFront();
+        await confirmation.evaluate(() =>
+            document.dispatchEvent(new Event("visibilitychange")),
+        );
+        await received;
+    }
     const completed = confirmation.waitForResponse(
         (response) =>
             response.request().method() === "POST" &&
@@ -114,6 +150,7 @@ async function unlock(page: Page, language: "en" | "he", wrongAnswer = false) {
     const response = await completed;
     expect(response.status()).toBe(200);
     const window = await response.json();
+    expect(window.unlocked).toBe(true);
     expect(Date.parse(window.expires_at) - Date.parse(window.issued_at)).toBe(
         300000,
     );
@@ -133,6 +170,62 @@ async function unlock(page: Page, language: "en" | "he", wrongAnswer = false) {
     expect(notifications).toContainEqual({ kind: "refresh" });
     for (const message of notifications)
         expect(Object.keys(message as object)).toEqual(["kind"]);
+    const additionalAuthMutations: string[] = [];
+    confirmation.on("request", (request) => {
+        const path = new URL(request.url()).pathname;
+        if (request.method() !== "GET" && path.startsWith("/vault/api/auth/"))
+            additionalAuthMutations.push(path);
+    });
+    await confirmation
+        .getByRole("link", {
+            name: he ? "חזרה לכספת" : "Return to Vault",
+            exact: true,
+        })
+        .click();
+    await expect(confirmation).toHaveURL(new URL("/vault", link).href);
+    const lock = confirmation.getByRole("button", {
+        name: he ? "נעילת הכספת" : "Lock Vault",
+        exact: true,
+    });
+    await expect(lock).toBeVisible();
+    if (releaseStaleStatus) {
+        const staleFailure = confirmation.waitForResponse(
+            (reply) =>
+                new URL(reply.url()).pathname === "/vault/api/auth/status" &&
+                reply.status() === 503,
+        );
+        releaseStaleStatus();
+        await (await staleFailure).finished();
+        const refreshed = confirmation.waitForResponse(
+            (reply) =>
+                new URL(reply.url()).pathname === "/vault/api/auth/status" &&
+                reply.status() === 200,
+        );
+        await confirmation.evaluate(() =>
+            document.dispatchEvent(new Event("visibilitychange")),
+        );
+        await (await refreshed).finished();
+        await expect(lock).toBeVisible();
+        await confirmation.unroute(statusRoute, staleStatusHandler);
+    }
+    await expect(
+        confirmation.getByRole("heading", {
+            name: he ? "פתיחת הכספת" : "Unlock Vault",
+            exact: true,
+        }),
+    ).toHaveCount(0);
+    const returned = await status(confirmation);
+    expect(returned).toMatchObject({
+        auth_mode: window.auth_mode,
+        approved: window.approved,
+        enrolled: window.enrolled,
+        riddle_configured: window.riddle_configured,
+        question: window.question,
+        unlocked: true,
+        issued_at: window.issued_at,
+        expires_at: window.expires_at,
+    });
+    expect(additionalAuthMutations).toEqual([]);
     await confirmation.close();
     await page.bringToFront();
     await expect(
@@ -165,7 +258,7 @@ test.afterEach(async () => {
     command("cleanup", project);
 });
 
-test("administrator Vault email and shared passphrase unlock, save and clear correctly in English and Hebrew RTL", async ({
+test("administrator Vault email and passphrase retain the same unlock through Return to Vault, save and clear in English and Hebrew RTL", async ({
     page,
     context,
 }, info) => {
@@ -192,7 +285,10 @@ test("administrator Vault email and shared passphrase unlock, save and clear cor
     expect(initial.auth_mode).toBe("email_riddle");
     expect(initial.approved).toBe(true);
     expect(initial.step).toBe("email_start");
-    const firstWindow = await unlock(page, "en", true);
+    const firstWindow = await unlock(page, "en", {
+        wrongAnswer: true,
+        staleStatusFailure: true,
+    });
     await expect(
         page.getByText("Approve Vault enrollment", { exact: true }),
     ).toHaveCount(0);
@@ -244,7 +340,11 @@ test("administrator Vault email and shared passphrase unlock, save and clear cor
             exact: true,
         }),
     ).toBeVisible();
-    expect((await status(page)).expires_at).toBe(firstWindow.expires_at);
+    expect(await status(page)).toMatchObject({
+        unlocked: true,
+        issued_at: firstWindow.issued_at,
+        expires_at: firstWindow.expires_at,
+    });
     expect(await page.content()).not.toContain(marker);
     const persisted = await page.evaluate(() =>
         JSON.stringify({
@@ -328,7 +428,7 @@ test("administrator Vault email and shared passphrase unlock, save and clear cor
     await field.getByRole("button", { name: "הצגת הערך", exact: true }).click();
     await expect(field.locator("pre")).toHaveText(marker);
     const evidence =
-        "storage/app/private/acceptance-evidence/vault-email-riddle-20261126";
+        "storage/app/private/acceptance-evidence/vault-email-riddle-return-20261203";
     await mkdir(evidence, { recursive: true, mode: 0o700 });
     await field
         .getByRole("button", { name: "הסתרת הערך", exact: true })
