@@ -5,6 +5,7 @@ use Awove\Core\Installation;
 use Awove\Core\Modules;
 use Awove\Vault\AuthMode;
 use Awove\Vault\Enrollment;
+use Awove\Vault\Http\NoStore;
 use Awove\Vault\Models\Challenge;
 use Awove\Vault\Models\Member;
 use Awove\Vault\Models\RiddleSetting;
@@ -26,6 +27,7 @@ use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\RateLimiter;
+use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpKernel\Exception\HttpException;
@@ -97,6 +99,94 @@ function vrEmail(Request $request): string
 
     return $id;
 }
+
+it('returns the remaining email retry delay without extending the limiter or replacing the challenge', function () {
+    $user = vrUser();
+    app(Riddle::class)->approve(Enrollment::installation(), $user);
+    $this->actingAs($user)->withCredentials()->withCookie(config('session.cookie'), Str::random(40))
+        ->postJson('/vault/api/auth/email-start')->assertOk();
+    $challenge = Challenge::sole();
+    $original = $challenge->getRawOriginal();
+    $notification = Notification::sent($user, EmailChallenge::class)->last();
+    parse_str(parse_url($notification->url, PHP_URL_FRAGMENT), $fragment);
+    $wrong = $fragment['token'] === str_repeat('a', 64) ? str_repeat('b', 64) : str_repeat('a', 64);
+    $payload = ['challenge_id' => $challenge->id, 'token' => $wrong];
+    for ($attempt = 0; $attempt < 5; $attempt++) {
+        $this->postJson('/vault/api/auth/email', $payload)->assertUnprocessable()->assertHeaderMissing('Retry-After');
+    }
+    $key = 'vault:'.hash('sha256', Enrollment::installation().':'.$user->id.':email-confirm');
+    $this->postJson('/vault/api/auth/email', $payload)->assertStatus(429)->assertHeader('Retry-After', '60');
+    expect(RateLimiter::attempts($key))->toBe(5)
+        ->and(Challenge::sole()->getRawOriginal())->toBe($original)->and(UnlockGrant::count())->toBe(0);
+
+    $this->travel(20)->seconds();
+    $this->postJson('/vault/api/auth/email', $payload)->assertStatus(429)->assertHeader('Retry-After', '40');
+    expect(RateLimiter::attempts($key))->toBe(5)
+        ->and(Challenge::sole()->getRawOriginal())->toBe($original)->and(UnlockGrant::count())->toBe(0);
+
+    $this->travel(40)->seconds();
+    $this->postJson('/vault/api/auth/email', ['challenge_id' => $challenge->id, 'token' => $fragment['token']])
+        ->assertOk()->assertHeaderMissing('Retry-After')->assertJsonPath('step', 'riddle')->assertJsonPath('unlocked', false);
+    expect(Challenge::sole()->expires_at->toISOString())->toBe($challenge->expires_at->toISOString())
+        ->and(Challenge::sole()->email_verified_at)->not->toBeNull()->and(UnlockGrant::count())->toBe(0);
+    $this->postJson('/vault/api/auth/email', ['challenge_id' => $challenge->id, 'token' => $fragment['token']])->assertUnprocessable();
+});
+
+it('still rejects email proofs from a different session and replaced or expired challenges over HTTP', function () {
+    $user = vrUser();
+    app(Riddle::class)->approve(Enrollment::installation(), $user);
+    $session = Str::random(40);
+    $this->actingAs($user)->withCredentials()->withCookie(config('session.cookie'), $session)
+        ->postJson('/vault/api/auth/email-start')->assertOk();
+    $first = Challenge::sole();
+    parse_str(parse_url(Notification::sent($user, EmailChallenge::class)->last()->url, PHP_URL_FRAGMENT), $firstFragment);
+    $this->withCookie(config('session.cookie'), Str::random(40))->postJson('/vault/api/auth/email', ['challenge_id' => $first->id, 'token' => $firstFragment['token']])
+        ->assertUnprocessable()->assertHeaderMissing('Retry-After');
+    expect(Challenge::sole()->email_verified_at)->toBeNull()->and(UnlockGrant::count())->toBe(0);
+
+    $this->withCookie(config('session.cookie'), $session)->postJson('/vault/api/auth/email-start')->assertOk();
+    $replacement = Challenge::sole();
+    parse_str(parse_url(Notification::sent($user, EmailChallenge::class)->last()->url, PHP_URL_FRAGMENT), $replacementFragment);
+    expect($replacement->id)->not->toBe($first->id);
+    $this->postJson('/vault/api/auth/email', ['challenge_id' => $first->id, 'token' => $firstFragment['token']])->assertUnprocessable();
+    $this->travel(Unlocks::CHALLENGE_SECONDS + 1)->seconds();
+    $this->postJson('/vault/api/auth/email', ['challenge_id' => $replacement->id, 'token' => $replacementFragment['token']])
+        ->assertUnprocessable()->assertHeaderMissing('Retry-After');
+    expect(Challenge::sole()->id)->toBe($replacement->id)->and(Challenge::sole()->email_verified_at)->toBeNull()->and(UnlockGrant::count())->toBe(0);
+});
+
+it('keeps a just-blocked retry response positive when the limiter clock reaches zero without recording another attempt', function () {
+    $user = vrUser();
+    $key = 'vault:'.hash('sha256', Enrollment::installation().':'.$user->id.':email-confirm');
+    RateLimiter::shouldReceive('tooManyAttempts')->once()->with($key, 5)->andReturnTrue();
+    RateLimiter::shouldReceive('availableIn')->once()->with($key)->andReturn(0);
+    RateLimiter::shouldReceive('hit')->never();
+    Route::middleware(['web', NoStore::class, 'auth', 'crm.module:vault'])->post('/vault/api/__limiter-boundary', fn () => Unlocks::throttle($user, 'email-confirm'));
+    $this->actingAs($user)->postJson('/vault/api/__limiter-boundary')->assertStatus(429)->assertHeader('Retry-After', '1');
+    expect(UnlockGrant::count())->toBe(0)->and(Challenge::count())->toBe(0);
+});
+
+it('forwards only bounded canonical retry seconds from a 429 while suppressing all other exception headers', function (int $status, mixed $retry, ?string $expected) {
+    $user = vrUser();
+    $secret = 'FICTIONAL-PRIVATE-HEADER-'.Str::random(20);
+    Route::middleware(['web', NoStore::class, 'auth', 'crm.module:vault'])->post('/vault/api/__retry-after', function () use ($status, $retry, $secret) {
+        throw new HttpException($status, $secret, null, ['Retry-After' => $retry, 'X-Private-Fixture' => $secret]);
+    });
+    $response = $this->actingAs($user)->postJson('/vault/api/__retry-after', ['token' => $secret])->assertStatus($status)
+        ->assertHeaderMissing('X-Private-Fixture');
+    if ($expected === null) {
+        $response->assertHeaderMissing('Retry-After');
+    } else {
+        $response->assertHeader('Retry-After', $expected);
+    }
+    expect($response->getContent().json_encode($response->headers->all()))->not->toContain($secret);
+})->with([
+    'minimum' => [429, 1, '1'], 'remaining seconds' => [429, '40', '40'], 'maximum' => [429, 900, '900'],
+    'zero' => [429, 0, null], 'negative' => [429, -1, null], 'above maximum' => [429, 901, null],
+    'leading zeros' => [429, '040', null], 'whitespace' => [429, ' 40', null], 'float' => [429, 40.0, null],
+    'date' => [429, 'Thu, 03 Dec 2026 12:01:00 GMT', null], 'array' => [429, ['40'], null],
+    'injected header' => [429, "40\r\nX-Private-Fixture: fictional", null], 'wrong status' => [503, '40', null],
+]);
 
 it('uses protected operator setup and explicit role/action approval without personal factors or automatic grants', function () {
     $settings = RiddleSetting::sole();

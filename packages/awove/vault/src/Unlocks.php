@@ -44,7 +44,9 @@ class Unlocks
     public static function throttle(User $user, string $action, int $attempts = 5, int $seconds = 60): void
     {
         $key = 'vault:'.hash('sha256', Enrollment::installation().':'.$user->id.':'.$action);
-        abort_if(RateLimiter::tooManyAttempts($key, $attempts), 429, __('Too many vault attempts. Wait before trying again.'));
+        if (RateLimiter::tooManyAttempts($key, $attempts)) {
+            abort(429, __('Too many vault attempts. Wait before trying again.'), ['Retry-After' => (string) max(1, RateLimiter::availableIn($key))]);
+        }
         RateLimiter::hit($key, $seconds);
     }
 
