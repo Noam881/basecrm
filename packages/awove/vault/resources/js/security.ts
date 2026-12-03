@@ -5,6 +5,82 @@ import { sourceImportFailure, type SourceImportFailure } from "./import-state";
 const status = ref<AuthStatus | null>(null);
 const remaining = ref(0);
 const ready = ref(false);
+const failureRoutes = {
+    "/vault/api/auth/status": "AUTH_STATUS",
+    "/vault/api/auth/enroll": "AUTH_ENROLL",
+    "/vault/api/auth/enroll/confirm": "AUTH_ENROLL_CONFIRM",
+    "/vault/api/auth/password": "AUTH_PASSWORD",
+    "/vault/api/auth/email-start": "AUTH_EMAIL_START",
+    "/vault/api/auth/resend": "AUTH_RESEND",
+    "/vault/api/auth/email": "AUTH_EMAIL",
+    "/vault/api/auth/factor": "AUTH_FACTOR",
+    "/vault/api/auth/lock": "AUTH_LOCK",
+    "/vault/api/auth/approve": "AUTH_APPROVE",
+    "/vault/api/auth/reset": "AUTH_RESET",
+    "/vault/api/imports/monday": "MONDAY_STATUS",
+    "/vault/api/imports/monday/activity": "ACTIVITY_STATUS",
+    "/vault/api/imports/monday/boards": "BOARD_STATUS",
+    "/vault/api/imports/monday/workdocs": "WORKDOC_STATUS",
+    "/vault/api/source-history": "HISTORY_STATUS",
+    "/vault/api/board-history": "BOARD_HISTORY_STATUS",
+    "/vault/api/items": "ITEM_LIST",
+    "/vault/api/options": "OPTIONS",
+} as const;
+const failureShapes = [
+    [/^\/vault\/api\/items\/[^/?#]+\/content$/, "ITEM_CONTENT"],
+    [/^\/vault\/api\/items\/[^/?#]+\/files$/, "FILE_UPLOAD"],
+    [/^\/vault\/api\/items\/[^/?#]+$/, "ITEM_SHOW"],
+    [/^\/vault\/api\/files\/[^/?#]+(?:\/download)?$/, "FILE_DOWNLOAD"],
+    [/^\/vault\/api\/source-history\/[^/?#]+\/entry$/, "HISTORY_ENTRY"],
+    [/^\/vault\/api\/source-history\/[^/?#]+\/export$/, "HISTORY_EXPORT"],
+    [/^\/vault\/api\/board-history\/[^/?#]+\/entry$/, "BOARD_HISTORY_ENTRY"],
+    [/^\/vault\/api\/imports\/monday\/activity\/next$/, "ACTIVITY_NEXT"],
+    [
+        /^\/vault\/api\/imports\/monday\/boards\/threads\/next$/,
+        "BOARD_THREAD_NEXT",
+    ],
+    [
+        /^\/vault\/api\/imports\/monday\/boards\/assets\/next$/,
+        "BOARD_ASSET_NEXT",
+    ],
+    [/^\/vault\/api\/imports\/monday\/workdocs\/next$/, "WORKDOC_NEXT"],
+    [
+        /^\/vault\/api\/imports\/monday\/workdocs\/[^/?#]+\/source$/,
+        "WORKDOC_SOURCE",
+    ],
+    [/^\/vault\/api\/imports\/monday\/next$/, "MONDAY_NEXT"],
+    [/^\/vault\/api\/imports\/monday\/next-file$/, "MONDAY_NEXT_FILE"],
+    [
+        /^\/vault\/api\/imports\/monday\/items\/[^/?#]+\/source$/,
+        "MONDAY_SOURCE",
+    ],
+] as const;
+export type VaultFailure = {
+    service:
+        | (typeof failureRoutes)[keyof typeof failureRoutes]
+        | (typeof failureShapes)[number][1]
+        | "UNKNOWN";
+    status: number;
+};
+const failure = ref<VaultFailure | null>(null);
+export const vaultFailure = readonly(failure);
+function rememberFailure(url: string, code: number) {
+    // Keep only code-owned aliases and a status. Never retain URLs, identifiers,
+    // response messages, headers or authentication material in this notice.
+    // Preserve the request that first caused this lock, including across polls.
+    if (failure.value) return;
+    const path = url.split("?", 1)[0];
+    const service =
+        (Object.hasOwn(failureRoutes, path)
+            ? failureRoutes[path as keyof typeof failureRoutes]
+            : undefined) ??
+        failureShapes.find(([shape]) => shape.test(path))?.[1] ??
+        "UNKNOWN";
+    failure.value = {
+        service,
+        status: Number.isInteger(code) && code >= 100 && code <= 599 ? code : 0,
+    };
+}
 const cleaners = new Set<() => void>();
 const controllers = new Set<AbortController>();
 let generation = 0;
@@ -104,6 +180,7 @@ function applyStatus(next: AuthStatus, started: number) {
     const proposed = performance.now() + (Number.isFinite(left) ? left : 0);
     const sameWindow =
         status.value?.expires_at === next.expires_at && status.value?.unlocked;
+    if (permitted && !sameWindow) failure.value = null;
     if (!permitted && status.value?.unlocked) clearSensitive(true);
     deadline = permitted
         ? sameWindow
@@ -143,6 +220,7 @@ async function performRequest<T>(
             423,
         );
     const captured = generation;
+    const capturedWindow = status.value?.expires_at;
     const authMutation = method !== "GET" && url.startsWith("/vault/api/auth/");
     // Enrollment also returns setup data without calling adoptStatus(). Keep
     // pre-mutation polls from restoring an earlier authentication step.
@@ -170,8 +248,15 @@ async function performRequest<T>(
         if (
             lockOnFailure &&
             [401, 403, 404, 419, 423, 503].includes(response.status)
-        )
+        ) {
+            const ownsFailure =
+                captured === generation &&
+                capturedWindow === status.value?.expires_at;
+            // Preserve the existing lock policy for stale generic errors, but
+            // never attribute an older window's failure to the current grant.
             clearSensitive(true);
+            if (ownsFailure) rememberFailure(url, response.status);
+        }
         if (!response.ok) {
             const result = await response.json().catch(() => ({}));
             throw new VaultRequestError(
@@ -207,15 +292,29 @@ export async function refreshStatus() {
             false,
             false,
         );
-        if (captured === statusRevision) applyStatus(result, started);
+        if (captured === statusRevision) {
+            // Navigation can temporarily set ready=false while retaining the
+            // same live grant. Observe an early server lock without changing it.
+            const serverLocked =
+                status.value?.unlocked === true &&
+                deadline > performance.now() &&
+                result.unlocked === false;
+            applyStatus(result, started);
+            if (serverLocked) rememberFailure("/vault/api/auth/status", 200);
+        }
         return result;
     } catch (error) {
         if (captured !== statusRevision) return;
         clearSensitive(true);
+        rememberFailure(
+            "/vault/api/auth/status",
+            error instanceof VaultRequestError ? error.code : 0,
+        );
         throw error;
     }
 }
 export async function lockVault() {
+    failure.value = null;
     clearSensitive(true);
     channel?.postMessage({ kind: "locked" });
     const result = await request<AuthStatus>(
@@ -271,6 +370,7 @@ async function downloadEndpoint(
             423,
         );
     const captured = generation;
+    const capturedWindow = status.value?.expires_at;
     const controller = new AbortController();
     controllers.add(controller);
     let url: string | null = null;
@@ -285,8 +385,13 @@ async function downloadEndpoint(
                 Accept: "application/octet-stream",
             },
         });
-        if ([401, 403, 404, 419, 423, 503].includes(response.status))
+        if ([401, 403, 404, 419, 423, 503].includes(response.status)) {
+            const ownsFailure =
+                captured === generation &&
+                capturedWindow === status.value?.expires_at;
             clearSensitive(true);
+            if (ownsFailure) rememberFailure(endpoint, response.status);
+        }
         if (!response.ok)
             throw new VaultRequestError(
                 t("The attachment could not be downloaded."),
@@ -349,8 +454,10 @@ export function useVaultSecurity(cleaner: () => void) {
             if (typeof BroadcastChannel !== "undefined") {
                 channel = new BroadcastChannel("basecrm-vault-lock");
                 channel.onmessage = (event) => {
-                    if (event.data?.kind === "locked") clearSensitive(true);
-                    else if (
+                    if (event.data?.kind === "locked") {
+                        failure.value = null;
+                        clearSensitive(true);
+                    } else if (
                         event.data?.kind === "expired" &&
                         typeof event.data.expires_at === "string" &&
                         Number.isFinite(Date.parse(event.data.expires_at)) &&
@@ -388,6 +495,7 @@ export function useVaultSecurity(cleaner: () => void) {
         status: readonly(status),
         remaining: readonly(remaining),
         ready: readonly(ready),
+        failure: vaultFailure,
         unlocked: computed(
             () =>
                 ready.value && !!status.value?.unlocked && remaining.value > 0,

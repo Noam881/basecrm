@@ -11,6 +11,10 @@ import {
 } from "../security";
 import type { AuthStatus } from "../types";
 import VaultEmailChallenge from "./VaultEmailChallenge.vue";
+import VaultFailureNotice from "./VaultFailureNotice.vue";
+withDefaults(defineProps<{ showFailureNotice?: boolean }>(), {
+    showFailureNotice: true,
+});
 const emit = defineEmits<{ close: []; unlocked: [] }>();
 const password = ref("");
 const confirmation = ref("");
@@ -168,6 +172,14 @@ function close() {
             }}
         </p>
         <p v-if="error" role="alert" class="crm-notice">{{ error }}</p>
+        <VaultFailureNotice
+            v-if="
+                showFailureNotice &&
+                !security.unlocked.value &&
+                security.failure.value
+            "
+            :failure="security.failure.value"
+        />
         <p v-if="notice" role="status" class="crm-notice">{{ notice }}</p>
         <p v-if="!security.ready.value" role="status">
             {{ t("Checking Vault access…") }}

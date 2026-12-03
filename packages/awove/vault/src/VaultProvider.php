@@ -55,7 +55,7 @@ class VaultProvider extends ServiceProvider
                 return null;
             }
             if ($error instanceof AuthenticationException && ! $request->is('vault/api/*')) {
-                return NoStore::headers(redirect()->guest(route('login')));
+                return NoStore::headers(redirect()->guest(route('login')), $request);
             }
             $status = match (true) {
                 $error instanceof ValidationException => 422,
@@ -82,7 +82,7 @@ class VaultProvider extends ServiceProvider
                 $body['errors'] = $error->errors();
             }
 
-            return NoStore::headers(response()->json($body, $status));
+            return NoStore::headers(response()->json($body, $status), $request);
         });
         Event::listen(Logout::class, RevokeSessionUnlocks::class);
         AuthorizationRevocations::register();
