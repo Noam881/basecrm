@@ -2,6 +2,7 @@
 
 namespace Awove\Vault\Imports\Board;
 
+use Awove\Core\Imports\Batch;
 use Awove\Core\Imports\BoardDiscussionOriginals;
 use Awove\Core\Imports\Mapping;
 use Awove\Core\Imports\SourceActivityEnvelope;
@@ -20,7 +21,9 @@ final class Reviews
         $this->context->actor($request);
         $plan = Plan::load();
         $entries = [];
-        foreach ($plan->data['threads'] as $thread) {
+        // A configured plan can precede its first import batch.
+        $threads = Batch::whereKey($plan->data['batch_key'])->exists() ? $plan->data['threads'] : [];
+        foreach ($threads as $thread) {
             try {
                 $meta = $this->notes->metadata($request, ...$this->arguments($plan, $thread));
                 $entries[] = $meta + ['reply_count' => count($thread['metadata']['replies']), 'asset_count' => count($thread['assets'])];
