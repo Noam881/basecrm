@@ -100,6 +100,7 @@ export class VaultRequestError extends Error {
         public code: number,
         public errors: Record<string, string[]> = {},
         public importFailure?: SourceImportFailure,
+        public retryAfterSeconds?: number,
     ) {
         super(message);
     }
@@ -259,12 +260,23 @@ async function performRequest<T>(
         }
         if (!response.ok) {
             const result = await response.json().catch(() => ({}));
+            // Only retain bounded, numeric cooldown metadata, never arbitrary headers.
+            const retryAfter = response.headers.get("Retry-After");
+            const retryAfterSeconds =
+                response.status === 429 &&
+                retryAfter !== null &&
+                /^[1-9][0-9]{0,2}$/.test(retryAfter) &&
+                String(Number(retryAfter)) === retryAfter &&
+                Number(retryAfter) <= 900
+                    ? Number(retryAfter)
+                    : undefined;
             throw new VaultRequestError(
                 result.message ??
                     t("The Vault request could not be completed."),
                 response.status,
                 result.errors ?? {},
                 sourceImportFailure(response.status, result.import_error),
+                retryAfterSeconds,
             );
         }
         const result = await response.json();

@@ -82,7 +82,15 @@ class VaultProvider extends ServiceProvider
                 $body['errors'] = $error->errors();
             }
 
-            return NoStore::headers(response()->json($body, $status), $request);
+            $response = response()->json($body, $status);
+            if ($status === 429 && $error instanceof HttpExceptionInterface) {
+                $retryAfter = $error->getHeaders()['Retry-After'] ?? null;
+                if ((is_int($retryAfter) || is_string($retryAfter)) && preg_match('/^[1-9][0-9]{0,2}$/D', (string) $retryAfter) === 1 && (int) $retryAfter <= 900) {
+                    $response->headers->set('Retry-After', (string) $retryAfter);
+                }
+            }
+
+            return NoStore::headers($response, $request);
         });
         Event::listen(Logout::class, RevokeSessionUnlocks::class);
         AuthorizationRevocations::register();

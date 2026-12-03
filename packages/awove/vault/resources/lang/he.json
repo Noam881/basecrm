@@ -291,5 +291,8 @@
     "Monday import": "ייבוא מ־Monday",
     "Monday workdocs": "מסמכי Monday",
     "Source history": "היסטוריית המקור",
-    "Vault access": "גישה לכספת"
+    "Vault access": "גישה לכספת",
+    "This link could not confirm the Vault request. Return to Vault, check whether email is already confirmed, or request a new email and use only its newest link in the browser where you started.": "לא ניתן לאשר את הבקשה לפתיחת הכספת באמצעות הקישור הזה. חזרו לכספת ובדקו אם האימייל כבר אושר, או בקשו אימייל חדש והשתמשו רק בקישור העדכני ביותר בדפדפן שבו התחלתם.",
+    "Too many confirmation attempts. Wait before trying again.": "בוצעו ניסיונות אישור רבים מדי. המתינו לפני ניסיון נוסף.",
+    "Try again in {seconds} seconds.": "ניתן לנסות שוב בעוד {seconds} שניות."
 }
