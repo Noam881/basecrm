@@ -2,10 +2,12 @@
 
 namespace Awove\Finance\History;
 
+use Awove\Core\Imports\ExternalDocumentOriginal;
 use Awove\Core\Imports\Operation;
 use Awove\Core\Models\Company;
 use Awove\Core\Models\Contact;
 use Illuminate\Database\Eloquent\Builder;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 
 class Records
 {
@@ -84,7 +86,7 @@ class Records
             $remaining -= strlen($preview ?? '');
             $more = $more || $cut;
             $facts[] = [...array_intersect_key($fact, array_flip(['key', 'label', 'value_kind', 'json_type', 'availability', 'unit', 'currency'])),
-                'display' => $preview];
+                'display' => $preview, 'href' => $cut ? null : $this->documentHref($fact)];
         }
 
         return ['id' => $entry->id, 'entry_kind' => $entry->entry_kind, 'source_revision' => $entry->source_revision,
@@ -93,5 +95,25 @@ class Records
             'parent_entry_id' => $entry->parent_entry_id, 'ingested_by' => $actor?->only(['id', 'name']), 'ingested_at' => $operation->finished_at->toISOString(),
             'source_media_present' => $payload['source_media_present'], 'has_more_text' => $more,
             'full_text_url' => $more ? '/finance/history/'.$entry->record_id.'/entries/'.$entry->id : null];
+    }
+
+    private function documentHref(array $fact): ?string
+    {
+        if ($fact['value_kind'] !== 'link' || $fact['availability'] !== 'present' || $fact['json_type'] !== 'object') {
+            return null;
+        }
+        try {
+            // Reuse the retained link contract, including duplicate-key rejection.
+            $url = ExternalDocumentOriginal::fromJson($fact['raw_json'])->url();
+        } catch (HttpExceptionInterface) {
+            return null;
+        }
+        $parts = parse_url($url);
+        if (filter_var($url, FILTER_VALIDATE_URL) === false || ! $parts || ! in_array(strtolower($parts['scheme'] ?? ''), ['http', 'https'], true)
+            || empty($parts['host']) || isset($parts['user']) || isset($parts['pass']) || preg_match('/[\p{C}\s\\\\]/u', $url)) {
+            return null;
+        }
+
+        return $url;
     }
 }
