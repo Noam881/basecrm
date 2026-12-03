@@ -54,6 +54,7 @@ export type HistoryEntry = {
         unit: string | null;
         currency: string | null;
         display: string | null;
+        href: string | null;
     }[];
     text: string;
     author: { source_id: string | null; name: string | null };

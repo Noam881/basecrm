@@ -21,6 +21,7 @@ use Awove\Finance\History\Records;
 use Awove\Finance\Models\LedgerRecord;
 use Awove\Finance\Models\Payment;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -122,6 +123,55 @@ it('retains exact financial JSON and source attribution without operational fina
     $this->get('/finance/history/'.$result['record_id'])->assertInertia(fn (Assert $p) => $p->component('Finance/HistoryRecord')->where('record.label', 'Carmel studio reference'));
     expect(fn () => $entry->update(['payload' => []]))->toThrow(LogicException::class);
     expect(fn () => Record::sole()->delete())->toThrow(LogicException::class);
+});
+
+it('projects only valid typed document links without rewriting retained originals or fetching providers', function () {
+    Http::fake();
+    $f = fhFixture();
+    $url = 'https://documents.example.test/document/FICTIONAL?token=FICTIONAL%2BSECRET&mode=view#original';
+    $raw = json_encode(['url' => $url, 'text' => '<img src=x onerror=fictional()>', 'changed_at' => null], JSON_UNESCAPED_SLASHES);
+    $cases = [
+        ['valid', 'link', $raw, $url],
+        ['http', 'link', '{"url":"http://documents.example.test/view"}', 'http://documents.example.test/view'],
+        ['text', 'text', $raw, null],
+        ['string', 'link', json_encode($url), null],
+        ['javascript', 'link', '{"url":"javascript:alert(1)"}', null],
+        ['data', 'link', '{"url":"data:text/html,fictional"}', null],
+        ['file', 'link', '{"url":"file:///private/fictional"}', null],
+        ['relative', 'link', '{"url":"//documents.example.test/view"}', null],
+        ['malformed', 'link', '{"url":"https:///view"}', null],
+        ['credentials', 'link', '{"url":"https://user:secret@documents.example.test/view"}', null],
+        ['control', 'link', '{"url":"https://documents.example.test/view\\n"}', null],
+        ['backslash', 'link', json_encode(['url' => 'https://documents.example.test\\@other.example.test/view']), null],
+        ['duplicate', 'link', '{"url":"https://a.example.test","u\\u0072l":"https://b.example.test"}', null],
+        ['extra', 'link', '{"url":"https://documents.example.test","secret":"fictional"}', null],
+    ];
+    $facts = array_map(fn ($c) => fhFact(['key' => $c[0], 'value_kind' => $c[1], 'raw_json' => $c[2], 'currency' => null]), $cases);
+    $result = fhCreate($f, payload: ['facts' => $facts]);
+    $before = Entry::findOrFail($result['entry_id'])->payload;
+    $response = $this->actingAs($f['user'])->getJson('/finance/history/'.$result['record_id'].'/entries')->assertOk();
+    foreach ($cases as $index => $case) {
+        $response->assertJsonPath('entries.0.facts.'.$index.'.href', $case[3]);
+    }
+    $response->assertJsonPath('entries.0.facts.0.display', $raw);
+    expect(Entry::findOrFail($result['entry_id'])->payload)->toBe($before);
+    Http::assertNothingSent();
+
+    $f['user']->revokePermissionTo('finance.history.view.all');
+    $other = fhActor(false);
+    $this->actingAs($other)->getJson('/finance/history/'.$result['record_id'].'/entries')->assertNotFound();
+    $this->getJson('/finance/history/'.$result['record_id'].'/entries/'.$result['entry_id'])->assertNotFound();
+});
+
+it('withholds document hrefs for truncated facts until the authorized full entry is read', function () {
+    $f = fhFixture();
+    $url = 'https://documents.example.test/document?token=FICTIONAL';
+    $raw = json_encode(['url' => $url, 'text' => 'Fictional document', 'changed_at' => null]);
+    $result = fhCreate($f, payload: ['facts' => [fhFact(['value_kind' => 'link', 'raw_json' => $raw, 'currency' => null])], 'body_html' => '<p>'.str_repeat('ש', Records::PREVIEW_BYTES).'</p>']);
+    $row = app(Records::class)->page($f['user'], $result['record_id'])['entries'][0];
+    expect($row['facts'][0]['href'])->toBeNull()->and($row['has_more_text'])->toBeTrue();
+    expect(strlen($row['text']) + strlen($row['facts'][0]['display']))->toBeLessThanOrEqual(Records::PREVIEW_BYTES);
+    $this->actingAs($f['user'])->getJson($row['full_text_url'])->assertOk()->assertJsonPath('entry.facts.0.href', $url)->assertJsonPath('entry.facts.0.display', $raw);
 });
 
 it('replays original and cross-batch receipts and retains immutable explicit financial revisions and reply parents', function () {

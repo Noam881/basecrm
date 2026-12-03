@@ -79,9 +79,19 @@ const labels = {
                     >
                 </dt>
                 <dd class="crm-preserved-text" dir="auto">
-                    <template v-if="fact.availability === 'present'">{{
-                        fact.display
-                    }}</template
+                    <template v-if="fact.availability === 'present'">
+                        <a
+                            v-if="fact.href"
+                            :href="fact.href"
+                            class="crm-secondary"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            referrerpolicy="no-referrer"
+                            >{{ t("Open document") }}</a
+                        >
+                        <template v-else>{{
+                            fact.display
+                        }}</template> </template
                     ><template v-else-if="fact.availability === 'missing'">{{
                         t("Not provided in source")
                     }}</template
