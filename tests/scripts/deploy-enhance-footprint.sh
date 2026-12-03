@@ -16,6 +16,18 @@ set -Eeuo pipefail
 # Other tests cover production guards; this fixture only isolates filesystem cleanup.
 if [[ ${2:-} == *'function stopDeploy'* ]]; then
     printf 'fixture'
+elif [[ ${1:-} == artisan && ${2:-} == optimize ]]; then
+    mkdir -p bootstrap/cache
+    case "$FOOTPRINT_SCENARIO" in
+        missing-config-cache) ;;
+        config-cache-symlink)
+            ln -s "$(cd ../.. && pwd -P)/external/config.php" bootstrap/cache/config.php
+            ;;
+        *)
+            printf '<?php return [];\n' > bootstrap/cache/config.php
+            chmod 0750 bootstrap/cache/config.php
+            ;;
+    esac
 fi
 STUB
 for executable in composer node; do
@@ -48,6 +60,14 @@ fail() {
     exit 1
 }
 
+file_mode() {
+    if [[ $(uname -s) == Darwin ]]; then
+        stat -f '%Lp' "$1"
+    else
+        stat -c '%a' "$1"
+    fi
+}
+
 prepare() {
     scenario=$1
     site_root="$fixture_root/$scenario"
@@ -63,6 +83,8 @@ prepare() {
     printf 'persistent data\n' > "$private_root/storage/keep"
     printf 'previous release\n' > "$site_root/deploys/previous/node_modules/keep"
     printf 'external data\n' > "$site_root/external/keep"
+    printf 'external cache fixture\n' > "$site_root/external/config.php"
+    chmod 0750 "$site_root/external/config.php"
     ln -s previous "$site_root/deploys/current"
 }
 
@@ -75,6 +97,7 @@ run_hook() {
 assert_untouched() {
     [[ $(cat "$private_root/storage/keep") == 'persistent data' ]] || fail "$scenario changed persistent storage"
     [[ $(cat "$site_root/external/keep") == 'external data' ]] || fail "$scenario changed external data"
+    [[ $(cat "$site_root/external/config.php") == 'external cache fixture' && $(file_mode "$site_root/external/config.php") == 750 ]] || fail "$scenario changed the external cache fixture"
     [[ $(cat "$site_root/deploys/previous/node_modules/keep") == 'previous release' ]] || fail "$scenario changed a historical release"
     [[ $(readlink "$site_root/deploys/current") == previous ]] || fail "$scenario changed current"
     [[ -L "$release_root/storage" && $(readlink "$release_root/storage") == "$private_root/storage" ]] || fail "$scenario changed the shared-storage link"
@@ -86,6 +109,7 @@ run_hook
 [[ $status == 0 ]] || fail 'valid deployment failed'
 [[ ! -e "$release_root/node_modules" && ! -L "$release_root/node_modules" ]] || fail 'build dependencies remain after success'
 [[ -s "$release_root/public/build/manifest.json" && -s "$release_root/public/build/fixture.js" ]] || fail 'compiled assets were removed'
+[[ -f "$release_root/bootstrap/cache/config.php" && ! -L "$release_root/bootstrap/cache/config.php" && $(file_mode "$release_root/bootstrap/cache/config.php") == 640 ]] || fail 'configuration cache does not have mode 0640'
 assert_untouched
 printf 'PASS: successful build removes only release-local dependencies\n'
 
@@ -96,6 +120,18 @@ for failed_build in build-failure missing-manifest; do
     [[ -f "$release_root/node_modules/fixture-package" ]] || fail "$scenario removed dependencies before verifying the build"
     assert_untouched
     printf 'PASS: %s retains dependencies\n' "$scenario"
+done
+
+for unsafe_cache in missing-config-cache config-cache-symlink; do
+    prepare "$unsafe_cache"
+    run_hook
+    [[ $status != 0 ]] || fail "$scenario unexpectedly succeeded"
+    [[ $(cat "$site_root/hook.log") == *'The production configuration cache must be a regular release-local file.'* ]] || fail "$scenario failed outside the configuration-cache guard"
+    if [[ $unsafe_cache == config-cache-symlink ]]; then
+        [[ -L "$release_root/bootstrap/cache/config.php" ]] || fail "$scenario replaced the unexpected cache symlink"
+    fi
+    assert_untouched
+    printf 'PASS: %s refuses unsafe configuration-cache chmod\n' "$scenario"
 done
 
 for unsafe_target in storage-symlink external-symlink file-target; do

@@ -164,5 +164,7 @@ PHP
 php artisan migrate --force --no-interaction
 php artisan crm:install --no-interaction
 php artisan optimize --no-interaction
+[[ -f bootstrap/cache/config.php && ! -L bootstrap/cache/config.php ]] || fail 'The production configuration cache must be a regular release-local file.'
+chmod 0640 bootstrap/cache/config.php
 php artisan crm:diagnose --no-interaction
 printf 'Base CRM release prepared. Let Enhance activate current, then restart queue workers and verify HTTPS /up and login.\n'

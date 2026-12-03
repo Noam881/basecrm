@@ -67,14 +67,23 @@ export function isUnlocked() {
         ready.value && !!status.value?.unlocked && deadline > performance.now()
     );
 }
+function expireWindow(expiresAt: string | null) {
+    if (
+        !status.value?.unlocked ||
+        !expiresAt ||
+        status.value.expires_at !== expiresAt
+    )
+        return;
+    clearSensitive(true);
+    channel?.postMessage({ kind: "expired", expires_at: expiresAt });
+}
 function tick() {
     remaining.value = Math.max(
         0,
         Math.ceil((deadline - performance.now()) / 1000),
     );
     if (status.value?.unlocked && deadline <= performance.now()) {
-        clearSensitive(true);
-        channel?.postMessage({ kind: "locked" });
+        expireWindow(status.value.expires_at);
     }
 }
 export function adoptStatus(next: AuthStatus, started = performance.now()) {
@@ -107,8 +116,7 @@ function applyStatus(next: AuthStatus, started: number) {
     if (permitted)
         expiryTimer = setTimeout(
             () => {
-                clearSensitive(true);
-                channel?.postMessage({ kind: "locked" });
+                expireWindow(next.expires_at);
             },
             Math.max(0, deadline - performance.now()),
         );
@@ -119,6 +127,15 @@ export async function request<T>(
     method = "GET",
     body?: unknown,
     sensitive = false,
+): Promise<T> {
+    return performRequest<T>(url, method, body, sensitive);
+}
+async function performRequest<T>(
+    url: string,
+    method = "GET",
+    body?: unknown,
+    sensitive = false,
+    lockOnFailure = true,
 ): Promise<T> {
     if (sensitive && !isUnlocked())
         throw new VaultRequestError(
@@ -150,7 +167,10 @@ export async function request<T>(
                 ? {}
                 : { body: multipart ? body : JSON.stringify(body) }),
         });
-        if ([401, 403, 404, 419, 423, 503].includes(response.status))
+        if (
+            lockOnFailure &&
+            [401, 403, 404, 419, 423, 503].includes(response.status)
+        )
             clearSensitive(true);
         if (!response.ok) {
             const result = await response.json().catch(() => ({}));
@@ -177,9 +197,23 @@ export async function request<T>(
 export async function refreshStatus() {
     const captured = ++statusRevision;
     const started = performance.now();
-    const result = await request<AuthStatus>("/vault/api/auth/status");
-    if (captured === statusRevision) applyStatus(result, started);
-    return result;
+    try {
+        // The poll owns both its result and its failure. An authentication result
+        // or a newer mount/poll may supersede this request while it is in flight.
+        const result = await performRequest<AuthStatus>(
+            "/vault/api/auth/status",
+            "GET",
+            undefined,
+            false,
+            false,
+        );
+        if (captured === statusRevision) applyStatus(result, started);
+        return result;
+    } catch (error) {
+        if (captured !== statusRevision) return;
+        clearSensitive(true);
+        throw error;
+    }
 }
 export async function lockVault() {
     clearSensitive(true);
@@ -290,12 +324,12 @@ function pageHide() {
 function pageShow() {
     clearSensitive();
     ready.value = false;
-    void refreshStatus().catch(() => clearSensitive(true));
+    void refreshStatus().catch(() => undefined);
 }
 function visibility() {
     if (document.visibilityState === "visible") {
         tick();
-        void refreshStatus().catch(() => clearSensitive(true));
+        void refreshStatus().catch(() => undefined);
     }
 }
 export function useVaultSecurity(cleaner: () => void) {
@@ -306,7 +340,7 @@ export function useVaultSecurity(cleaner: () => void) {
             interval = setInterval(tick, 250);
             polling = setInterval(() => {
                 if (document.visibilityState === "visible")
-                    void refreshStatus().catch(() => clearSensitive(true));
+                    void refreshStatus().catch(() => undefined);
             }, 10000);
             window.addEventListener("pagehide", pageHide);
             window.addEventListener("pageshow", pageShow);
@@ -316,13 +350,19 @@ export function useVaultSecurity(cleaner: () => void) {
                 channel = new BroadcastChannel("basecrm-vault-lock");
                 channel.onmessage = (event) => {
                     if (event.data?.kind === "locked") clearSensitive(true);
+                    else if (
+                        event.data?.kind === "expired" &&
+                        typeof event.data.expires_at === "string" &&
+                        Number.isFinite(Date.parse(event.data.expires_at)) &&
+                        event.data.expires_at === status.value?.expires_at
+                    )
+                        clearSensitive(true);
                     else if (event.data?.kind === "refresh")
-                        void refreshStatus().catch(() => clearSensitive(true));
+                        void refreshStatus().catch(() => undefined);
                 };
             }
         }
         void refreshStatus().catch(() => {
-            clearSensitive(true);
             ready.value = true;
         });
     });
