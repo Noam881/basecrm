@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { compileScript, parse } from "@vue/compiler-sfc";
-import { createServer, transformWithEsbuild } from "vite";
+import { createServer, transformWithOxc } from "vite";
 import { createRenderer, nextTick } from "vue";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
@@ -135,8 +135,8 @@ test("confirmation recovery keeps rejected links inert and retries explicit", as
                             '"/__fictional-vault-unlock.js"',
                         );
                     return (
-                        await transformWithEsbuild(source, fixturePage, {
-                            loader: "ts",
+                        await transformWithOxc(source, fixturePage, {
+                            lang: "ts",
                             target: "esnext",
                         })
                     ).code;
