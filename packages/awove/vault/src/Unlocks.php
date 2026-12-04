@@ -240,6 +240,12 @@ class Unlocks
         if (! is_string($driver) || ! isset($classes[$driver])) {
             return false;
         }
+        if ($driver === 'resend') {
+            $key = $configuration['key'] ?? config('services.resend.key');
+            if (! is_string($key) || trim($key) === '') {
+                return false;
+            }
+        }
         $host = $configuration['host'] ?? null;
         if ($driver === 'smtp' && (! is_string($host) || $host === ''
             || ! in_array($configuration['scheme'] ?? 'smtp', ['smtp', 'smtps'], true)

@@ -26,6 +26,21 @@ Set `CRM_MANIFEST` to the absolute `SITE_HOME/.basecrm/manifest.json` path. Its 
 
 The persistent local/public disks resolve to `storage/installations/<installation>/{private,public}`. The hook also creates framework cache/session/view and log directories. Do not expose the private disk or run `storage:link` without reviewing its target: the host overrides the public disk root, while Laravel's default link targets `storage/app/public`. Current CRM functionality does not need that public link.
 
+## Transactional mail for basics.awove.dev
+
+The deployment baseline for `basics.awove.dev` is the Resend API transport, selected in its private installation environment. Keep sign-in links, administrator invitations, Vault confirmation emails and other transactional notifications on the shared Laravel mail configuration. Future releases must retain this installation's Resend selection. Other installations select their own transport; the generic production example retains its non-delivering `log` default.
+
+```dotenv
+MAIL_MAILER=resend
+RESEND_API_KEY=SET_PRIVATE_RESEND_API_KEY
+MAIL_FROM_ADDRESS=SET_VERIFIED_SENDER_ADDRESS
+MAIL_FROM_NAME="CRM"
+```
+
+Supply the real API key only in the private environment outside Git. Set `MAIL_FROM_ADDRESS` to an address on a [domain verified in Resend](https://resend.com/docs/dashboard/domains/introduction), with its required sending DNS records in place. The locked release must include `resend/resend-php`; Laravel's [Resend driver](https://laravel.com/php/docs/mail#resend-driver) reads `services.resend.key` from `RESEND_API_KEY`. This transport sends through Resend's HTTPS API and does not depend on Enhance's Google SMTP relay or the server's Postfix queue.
+
+Supply these settings before the native Enhance deployment so its hook builds the configuration cache from the private environment. For later configuration changes, rebuild the cache through the reviewed configuration workflow and retain its required `0640` mode. Reload the website PHP runtime and restart the supervised queue worker through the active `current/artisan`; the process manager must start it again with the current configuration. Verify the active web and worker configuration, request a fresh sign-in email, and confirm its arrival. Do not flush or retry the existing Postfix queue as part of this transport change.
+
 ## Native release hook
 
 Run from Enhance's new release directory before activation:
