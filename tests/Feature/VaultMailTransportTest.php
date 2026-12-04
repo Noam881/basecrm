@@ -7,6 +7,7 @@ use Awove\Vault\Unlocks;
 use Illuminate\Http\Request;
 use Illuminate\Mail\Transport\ArrayTransport;
 use Illuminate\Mail\Transport\LogTransport;
+use Illuminate\Mail\Transport\ResendTransport;
 use Illuminate\Session\ArraySessionHandler;
 use Illuminate\Session\Store;
 use Illuminate\Support\Facades\Notification;
@@ -50,6 +51,65 @@ it('accepts an explicitly configured direct SMTP transport under its configured 
     Unlocks::assertMailTransport();
     Notification::assertNothingSent();
 })->with(['smtp', 'transactional']);
+
+it('accepts the native Resend transport with a configured API key without sending mail', function (string $name) {
+    app()->instance('env', 'production');
+    config(['mail.default' => $name, 'mail.mailers.'.$name => ['transport' => 'resend'],
+        'services.resend.key' => 're_FICTIONAL_SERVICE_KEY_ONLY',
+    ]);
+
+    Unlocks::assertMailTransport();
+
+    expect(app('mail.manager')->mailer($name)->getSymfonyTransport()::class)->toBe(ResendTransport::class);
+    Notification::assertNothingSent();
+})->with(['resend', 'transactional']);
+
+it('rejects missing malformed and blank Resend API keys before constructing a transport', function (mixed $key) {
+    app()->instance('env', 'production');
+    config(['mail.default' => 'resend', 'mail.mailers.resend' => ['transport' => 'resend'], 'services.resend.key' => $key]);
+    $constructed = false;
+    app('mail.manager')->extend('resend', function () use (&$constructed) {
+        $constructed = true;
+        throw new RuntimeException('Resend transport must not be constructed without a key.');
+    });
+
+    vmtRefused();
+    expect($constructed)->toBeFalse();
+    Notification::assertNothingSent();
+})->with([null, '', " \t\r\n", false, 123, [['fictional-invalid-key']]]);
+
+it('uses the same per-mailer Resend key precedence as Laravel', function () {
+    app()->instance('env', 'production');
+    config(['mail.default' => 'resend', 'mail.mailers.resend' => ['transport' => 'resend', 'key' => ''],
+        'services.resend.key' => 're_FICTIONAL_SERVICE_KEY_ONLY',
+    ]);
+    vmtRefused();
+
+    config(['mail.mailers.resend.key' => 're_FICTIONAL_MAILER_KEY_ONLY', 'services.resend.key' => null]);
+    Unlocks::assertMailTransport();
+    Notification::assertNothingSent();
+});
+
+it('rejects non-delivering transports registered under the Resend driver', function (string $kind) {
+    app()->instance('env', 'production');
+    config(['mail.default' => 'resend', 'mail.mailers.resend' => ['transport' => 'resend'],
+        'services.resend.key' => 're_FICTIONAL_SERVICE_KEY_ONLY',
+    ]);
+    app('mail.manager')->extend('resend', fn () => $kind === 'log' ? new LogTransport(app('log')) : new ArrayTransport);
+
+    vmtRefused();
+    Notification::assertNothingSent();
+})->with(['log', 'array']);
+
+it('retains the isolated local and test mail requirements when Resend is configured', function (string $environment) {
+    app()->instance('env', $environment);
+    config(['mail.default' => 'resend', 'mail.mailers.resend' => ['transport' => 'resend'],
+        'services.resend.key' => 're_FICTIONAL_SERVICE_KEY_ONLY',
+    ]);
+
+    vmtRefused();
+    Notification::assertNothingSent();
+})->with(['local', 'testing']);
 
 it('accepts direct SMTP URL settings using Laravel precedence without sending mail', function () {
     app()->instance('env', 'production');
