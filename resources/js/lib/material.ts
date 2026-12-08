@@ -295,35 +295,42 @@ function scheduleEnhancement() {
         requestAnimationFrame(enhanceDocument);
     }
 }
+let mounted = false;
+/** Shared enhancer for standalone recipient portals as well as the Vue CRM shell. */
+export function mountMaterialInteractions() {
+    if (mounted) return;
+    mounted = true;
+    for (const event of ["pointerup", "pointercancel", "keyup"])
+        document.addEventListener(event, () =>
+            [...pressed].forEach((item) => item.release()),
+        );
+    window.addEventListener("blur", () =>
+        [...pressed].forEach((item) => item.release()),
+    );
+    window
+        .matchMedia("(prefers-reduced-motion: reduce)")
+        .addEventListener("change", scheduleEnhancement);
+    new MutationObserver(scheduleEnhancement).observe(document.body, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: [
+            "disabled",
+            "aria-disabled",
+            "data-disabled",
+            "data-highlighted",
+            "aria-invalid",
+            "value",
+        ],
+    });
+    scheduleEnhancement();
+}
 export const materialStateLayers = {
     install(app: App) {
         app.mixin({
             mounted: scheduleEnhancement,
             updated: scheduleEnhancement,
         });
-        for (const event of ["pointerup", "pointercancel", "keyup"])
-            document.addEventListener(event, () =>
-                [...pressed].forEach((item) => item.release()),
-            );
-        window.addEventListener("blur", () =>
-            [...pressed].forEach((item) => item.release()),
-        );
-        window
-            .matchMedia("(prefers-reduced-motion: reduce)")
-            .addEventListener("change", scheduleEnhancement);
-        new MutationObserver(scheduleEnhancement).observe(document.body, {
-            childList: true,
-            subtree: true,
-            attributes: true,
-            attributeFilter: [
-                "disabled",
-                "aria-disabled",
-                "data-disabled",
-                "data-highlighted",
-                "aria-invalid",
-                "value",
-            ],
-        });
-        scheduleEnhancement();
+        mountMaterialInteractions();
     },
 };
