@@ -107,7 +107,11 @@ function valueFor(key: string) {
         <div class="crm-form-action">
             <Badge variant="outline">{{ statusLabel(request.status) }}</Badge
             ><Link
-                v-if="draft && allowed(can, 'prepare')"
+                v-if="
+                    draft &&
+                    allowed(can, 'prepare') &&
+                    allowed(can, 'view_documents')
+                "
                 class="crm-secondary"
                 :href="`/signatures/prepare?draft_id=${request.id}`"
                 >{{ t("Edit draft") }}</Link

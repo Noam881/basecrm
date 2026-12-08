@@ -99,6 +99,7 @@ final class StaffController
         $draft = $r->filled('draft_id') ? Access::requests($r->user())->findOrFail($r->input('draft_id')) : null;
         if ($draft !== null) {
             Access::authorize($r->user(), 'prepare', $draft);
+            Access::authorize($r->user(), 'documents.view', $draft);
             abort_unless($draft->status === 'draft', 409, __('Only unsent drafts can be edited.'));
         }
         $parents = Access::parent($r->user(), $draft === null ? ($r->integer('contact_id') ?: null) : $draft->contact_id, $draft === null ? ($r->integer('company_id') ?: null) : $draft->company_id, $draft === null ? ($r->integer('lead_id') ?: null) : $draft->lead_id);
@@ -321,7 +322,7 @@ final class StaffController
         foreach (['templates' => 'templates.manage', 'prepare' => 'prepare', 'send' => 'send', 'remind' => 'remind', 'cancel' => 'cancel', 'evidence' => 'evidence.export', 'view_documents' => 'documents.view', 'settings' => 'settings'] as $name => $ability) {
             $can[$name] = Access::can($r->user(), $ability, $record);
         }
-        $can['reissue'] = $can['prepare'] && $record !== null && ! in_array($record->status, ['sent', 'in_progress', 'finalizing']);
+        $can['reissue'] = $can['prepare'] && $can['view_documents'] && $record !== null && ! in_array($record->status, ['sent', 'in_progress', 'finalizing']);
 
         return $can;
     }

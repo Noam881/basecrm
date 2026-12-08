@@ -51,6 +51,7 @@ final class Workflow
             $draft = ! empty($data['draft_id']) ? SignatureRequest::whereKey($data['draft_id'])->lockForUpdate()->firstOrFail() : null;
             if ($draft) {
                 Access::authorize($user->fresh(), 'prepare', $draft);
+                Access::authorize($user->fresh(), 'documents.view', $draft);
                 abort_unless($draft->status === 'draft' && $draft->sent_at === null && $draft->version === (int) $data['version'], 409, __('The draft changed. Reload before editing.'));
                 abort_if(Invitation::where('request_id', $draft->id)->exists() || Acceptance::where('request_id', $draft->id)->exists(), 409);
             }
@@ -336,12 +337,12 @@ final class Workflow
 
     public function reissue($user, string $id): SignatureRequest
     {
-        $old = SignatureRequest::findOrFail($id);
-        Access::authorize($user, 'prepare', $old);
-        abort_if(in_array($old->status, [...self::ACTIVE, 'finalizing']), 409, __('Cancel the pending request before preparing a replacement. Prior signatures and history are retained.'));
-        $senderFields = array_column(array_filter($old->frozen_config['fields'], fn ($f) => $f['source'] === 'sender'), 'key');
-
-        return DB::transaction(function () use ($user, $old, $senderFields) {
+        return DB::transaction(function () use ($user, $id) {
+            $old = SignatureRequest::whereKey($id)->lockForUpdate()->firstOrFail();
+            Access::authorize($user->fresh(), 'prepare', $old);
+            Access::authorize($user->fresh(), 'documents.view', $old);
+            abort_if(in_array($old->status, [...self::ACTIVE, 'finalizing']), 409, __('Cancel the pending request before preparing a replacement. Prior signatures and history are retained.'));
+            $senderFields = array_column(array_filter($old->frozen_config['fields'], fn ($f) => $f['source'] === 'sender'), 'key');
             $r = $this->prepare($user, ['template_version_id' => $old->template_version_id, 'title' => $old->title,
                 'contact_id' => $old->contact_id, 'company_id' => $old->company_id, 'lead_id' => $old->lead_id,
                 'values' => array_intersect_key($old->frozen_values, array_flip($senderFields)),
