@@ -10,7 +10,7 @@ Every staff action requires an active verified user, enabled module and `signatu
 | --- | --- |
 | `signatures.view.own` / `signatures.view.all` | View scoped request metadata and activity |
 | `signatures.templates.manage` | Create immutable template versions, duplicate and archive templates |
-| `signatures.prepare` | Select templates, resolve accessible CRM values and prepare requests/replacements |
+| `signatures.prepare` | Select templates, resolve accessible CRM values and prepare new requests; existing drafts and replacement sources additionally require document access |
 | `signatures.send` | Review and send a draft; retry final document processing |
 | `signatures.remind` | Rotate the outstanding invitation and revoke prior sessions before reminding |
 | `signatures.cancel` | Cancel pending work while preserving existing acceptances |
@@ -22,13 +22,15 @@ Templates contain no customer values and can be previewed by template managers o
 
 ## Persistence and processing
 
-Eleven `signature_*` tables keep mutable workflow state separate from immutable template versions, artifacts, individual acceptances and ordered evidence. PostgreSQL rejects updates/deletions of immutable records and post-send changes to request material or recipient identity. All retained relationships use restrictive foreign keys. Schema rollback intentionally refuses to discard retained evidence.
+Eleven agreement tables keep mutable workflow state separate from immutable template versions, artifacts, individual acceptances and ordered evidence. A separate `signature_maintenance_cursors` table holds only two scheduling rows. PostgreSQL rejects updates/deletions of immutable records and post-send changes to request material or recipient identity. All retained relationships use restrictive foreign keys. Agreement-schema rollback intentionally refuses to discard retained evidence.
 
-Only unsent drafts can be edited through the shared preparation form with optimistic version checks; corrections after send require a linked replacement.
+Only unsent drafts can be edited through the shared preparation form with optimistic version checks; corrections after send require a linked replacement. Reading or updating an existing draft requires both preparation and document-view permission on that request. Reissue requires both permissions on the source, checked inside its transaction before copying values or creating a replacement. Revoking document access after opening a form prevents its subsequent save. Metadata-only access remains redacted, and preparation of a fresh request from authorized CRM data does not require existing-document access.
 
 Source and revision bytes are authenticated-encrypted in private storage and independently SHA-256 verified on every read. Signed documents retain their frozen template, consent, values, identities and verification method. Corrections create linked replacement requests. Completing document generation can retry without asking a recipient to accept again.
 
 The Catalog and shared DataTable provide search, saved views, filters, sorting, column selection and reorder. Contact/company/lead profile extensions reuse the same request table. Core reminder contributors expose scoped completion, decline, expiry, delivery and finalization notices.
+
+Maintenance claims at most 25 processing requests and 50 due-reminder candidates per invocation. Each lane persists a UUID cursor and a creation-time cutoff. It finishes that finite generation before refreshing the cutoff and wrapping, so new arrivals cannot indefinitely prevent a wrap. Requests leaving the eligible set do not reset progression; interrupted work remains eligible for a later cycle. Ordinary waiting requests, reminders not yet due and failures inside their configured retry interval are excluded. Candidates are rechecked under the request lock before acting, including fresh permissions and reminder/backoff timing. Cursor claims are serialized separately from document processing. Dry-run and disabled execution never update scheduling state. Apply the additive cursor/index migration before running the updated command; it does not change retained agreement data or lifecycle guards.
 
 See [operational dependencies](../../../docs/signatures-dependencies.md) and [implementation guide](../../../docs/signatures.md) for PDF isolation, SMS/email policy, key protection, exports, recovery and legal assurance limits. Production sending requires an isolated PDF runtime, private storage, reviewed templates/policy, sealing keys, working mail and the explicitly selected recipient verification channel. There is no automatic SMS-to-email fallback.
 
