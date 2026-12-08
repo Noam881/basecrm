@@ -21,6 +21,7 @@ parameters:
         - packages/awove/assets/src/
         - packages/awove/nonprofit/src/
         - packages/awove/vault/src/
+        - packages/awove/signatures/src/
 
     level: 5
     databaseMigrationsPath:
@@ -37,3 +38,4 @@ parameters:
         - packages/awove/assets/database/migrations
         - packages/awove/nonprofit/database/migrations
         - packages/awove/vault/database/migrations
+        - packages/awove/signatures/database/migrations

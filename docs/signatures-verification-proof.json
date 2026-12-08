@@ -1,0 +1,63 @@
+{
+  "checked_at": "2026-12-08T13:38:21.790434+00:00",
+  "baseline_commit": "ce36620fe91d636c5c3374eceeb60cd34d7ae955",
+  "production_changed": false,
+  "synthetic_only": true,
+  "full_earlier_suite": {
+    "tests": 1809,
+    "passed": 1808,
+    "assertions": 19715,
+    "failed": 1,
+    "failure": "Shared Hebrew In progress translation overridden by Signatures",
+    "resolution": "New module translation aligned with Core; full localization suite passed in final focused run. Full suite not rerun after final additions."
+  },
+  "final_focused_suite": {
+    "tests": 49,
+    "passed": 49,
+    "assertions": 606,
+    "signatures_cases": 38,
+    "localization_cases": 11,
+    "native_pdf_worker_enabled": true,
+    "database": "isolated local base_test",
+    "same_browser_identical_pdf_context_regression": true
+  },
+  "relevant_existing_regression_batch": {
+    "tests": 144,
+    "passed": 144,
+    "assertions": 1693,
+    "overlaps_full_suite": true
+  },
+  "other_checks": {
+    "node_tests": 129,
+    "native_pdf_tests": 8,
+    "restricted_linux_pdf_tests": 8,
+    "standalone_export_checks": 9,
+    "real_concurrency_cases": 5,
+    "browser_journeys": 2,
+    "genuine_restore": "passed",
+    "phpstan_errors": 0,
+    "pint": "passed",
+    "typescript": "passed",
+    "prettier": "passed",
+    "production_build": "passed",
+    "deployment_footprint_checks": 8
+  },
+  "copied_profiles": {
+    "profiles": [
+      "core-only",
+      "signatures-only"
+    ],
+    "production_builds": "passed",
+    "pure_tests_per_profile": 43,
+    "assertions_per_profile": 103,
+    "database_workflows_run": false
+  },
+  "limitations": [
+    "Only isolated transports and synthetic templates/consent exercised; no real invitations sent.",
+    "SMS, specialist signatures and trusted timestamps require selected real adapters/configuration.",
+    "Production worker isolation, keys, retention/backups and actual templates require operator/business review.",
+    "Unchanged Composer baseline reports 29 advisories; new ZipStream dependency has none in the executed audit.",
+    "Branch CI is separate from these executed local checks."
+  ],
+  "backend_source_inventory_sha256": "982287c09570f5e57efa79ab4113c4cc8d744c31deb8eecbf8991035e20175f8"
+}

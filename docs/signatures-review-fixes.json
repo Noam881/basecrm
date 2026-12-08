@@ -1,0 +1,70 @@
+{
+  "checked_at": "2026-12-08T14:17:05.144579+00:00",
+  "reviewed_commit": "9d54d89e0bc71cc44ff947d8437f1f6198c9f487",
+  "scope": [
+    "Existing-document preparation/reissue authorization",
+    "Bounded fair maintenance scheduling"
+  ],
+  "production_enablement_changed": false,
+  "synthetic_data_only": true,
+  "isolated_transports": true,
+  "before_fix": {
+    "authorization": {
+      "tests": 7,
+      "passed": 2,
+      "failed": 5,
+      "assertions": 109
+    },
+    "maintenance_primary_starvation": {
+      "tests": 2,
+      "passed": 0,
+      "failed": 2,
+      "assertions": 8,
+      "observed_reminders": 0,
+      "expected_first_reminder_batch": 50,
+      "observed_completions": 0,
+      "expected_first_processing_batch": 25
+    }
+  },
+  "final_backend": {
+    "tests": 64,
+    "passed": 64,
+    "assertions": 882,
+    "new_authorization_cases": 7,
+    "new_maintenance_cases": 8,
+    "actual_pdf_worker_enabled": true,
+    "database": "isolated local base_test",
+    "full_repository_suite_repeated": false
+  },
+  "checks": {
+    "node_tests": 129,
+    "node_failed": 0,
+    "phpstan_errors": 0,
+    "pint": "passed",
+    "typescript": "passed",
+    "prettier": "passed",
+    "production_build": "passed",
+    "independent_read_only_review": "no remaining actionable gap"
+  },
+  "maintenance": {
+    "processing_limit": 25,
+    "reminder_limit": 50,
+    "durable_lanes": 2,
+    "cycle_membership": "request.created_at <= saved cycle_started_at",
+    "candidate_recheck": "under request lock before action",
+    "backoff": "configured processing_retry_minutes",
+    "crash_behavior": "work remains eligible; may wait until next cycle",
+    "schema_change": "additive cursor table and supporting indexes; original lifecycle guards unchanged"
+  },
+  "ci": "Must be read for the final pushed commit; prior CI is not evidence for this patch.",
+  "tested_source_sha256": {
+    "packages/awove/signatures/src/StaffController.php": "68d4858c7e47d9d7c1e5218853f16f09a9e79ad61afd9913e6c97e82d08f78b6",
+    "packages/awove/signatures/src/Services/Workflow.php": "2f5e1381884ff79c50e9418059c968bc44d4d0de86061b9ab54efc6c06e2ebcc",
+    "packages/awove/signatures/resources/js/pages/Signatures/Show.vue": "80ef1b07949a3abd34315e8118fa82c80707fb0ea2549d87062544d103ae1ec5",
+    "packages/awove/signatures/src/Console/Maintain.php": "0d117429c776534890736e9a19731d68d5d2bbed7e591811a63492be2ce9f787",
+    "packages/awove/signatures/src/Services/MaintenanceSchedule.php": "026fee3398268191ef6cc5f10ce8b86865cd8cd4f2879777afa614abfae83354",
+    "packages/awove/signatures/database/migrations/2026_12_08_002010_create_signature_maintenance_cursors.php": "b025c75e8893e674b96711bedf215c5fda4ef1194bf61196b0354581fdb44864",
+    "tests/Feature/SignaturesDocumentAuthorizationTest.php": "565d9837c1279874bc18c08b8b4ae06f8b67cb486886634670ddf0ce57be1741",
+    "tests/Feature/SignaturesMaintenanceTest.php": "105dccab9dea604d5453cbde51e604c65ef6936659353f1bfba12656573d8de4"
+  }
+}
