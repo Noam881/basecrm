@@ -4,6 +4,8 @@ An independent, newly created CRM foundation. Nothing is imported from, connecte
 
 The shared host/core and independent installations are retained. Local generic business-module implementation and checkpoint evidence are tracked in [module status](docs/module-status.md); all ten source modules and seven checkpoints are complete locally. Source-deferred features and production acceptance remain separate.
 
+The optional [Signatures / חתימות module](packages/awove/signatures/README.md) provides versioned PDF templates, sequential verified recipients, private completed agreements and independently verifiable evidence. It is disabled by default. See its [installation and readiness guide](docs/signatures.md) and [PDF/key dependencies](docs/signatures-dependencies.md) before enabling real invitations.
+
 ## Canonical source
 
 [Noam881/basecrm on GitHub](https://github.com/Noam881/basecrm) is the source of truth for this application. All CRM source and CI live in this standalone repository. See [source and release policy](docs/source-of-truth.md). Secrets and live installation data stay outside Git.
@@ -123,7 +125,7 @@ Browser tests clean their dedicated project accounts before and after each workf
 All backend integration tests use the isolated `base_test` PostgreSQL database. A test boot guard rejects any other database. Never point these tests at a customer database.
 
 ```sh
-php artisan test --compact
+php artisan test --compact -d memory_limit=512M
 vendor/bin/pint --test
 vendor/bin/phpstan analyse --debug --no-progress --memory-limit=512M
 npm run check

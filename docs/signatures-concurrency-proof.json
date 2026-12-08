@@ -1,0 +1,88 @@
+{
+  "schema": "base-signatures-concurrency-proof-1",
+  "date": "2026-12-08",
+  "result": "passed",
+  "source_harness": "tests/Concurrency/signatures-race.php",
+  "source_harness_sha256": "e875dbcf81933066b557102b86f66ff766c136a5ff7e6a268f8e57b43b1f9202",
+  "method": {
+    "php_processes_per_case": 2,
+    "independent_postgresql_backend_connections": true,
+    "synchronization": "Explicit local socket barriers held the winner transaction while the competing process entered the conflicting database operation.",
+    "contention_observation": "PostgreSQL pg_stat_activity.wait_event_type=Lock and pg_blocking_pids identified the waiting process as blocked by the winner before the winner was released.",
+    "workflow_cases_use_actual_services": true,
+    "unique_index_case_uses_direct_synthetic_inserts": true
+  },
+  "cases": [
+    {
+      "scenario": "duplicate acceptance",
+      "lock": "request row",
+      "contention_observed": true,
+      "both_calls_returned_same_acceptance": true,
+      "request_state": "finalizing",
+      "acceptances": 1,
+      "accepted_evidence_events": 1,
+      "recipient_state": "signed",
+      "passed": true
+    },
+    {
+      "scenario": "acceptance wins cancellation",
+      "lock": "request row",
+      "contention_observed": true,
+      "competing_cancellation_rejected": true,
+      "request_state": "finalizing",
+      "acceptances": 1,
+      "accepted_evidence_events": 1,
+      "recipient_state": "signed",
+      "passed": true
+    },
+    {
+      "scenario": "cancellation wins acceptance",
+      "lock": "request row",
+      "contention_observed": true,
+      "competing_acceptance_rejected": true,
+      "request_state": "cancelled",
+      "acceptances": 0,
+      "accepted_evidence_events": 0,
+      "recipient_state": "cancelled",
+      "passed": true
+    },
+    {
+      "scenario": "expiry wins acceptance at deadline",
+      "lock": "request row",
+      "contention_observed": true,
+      "clock": "Controlled test time immediately after the frozen deadline.",
+      "competing_acceptance_rejected": true,
+      "request_state": "expired",
+      "acceptances": 0,
+      "accepted_evidence_events": 0,
+      "recipient_state": "expired",
+      "passed": true
+    },
+    {
+      "scenario": "recipient acceptance unique index",
+      "lock": "unique index transaction contention",
+      "contention_observed": true,
+      "competing_insert_sqlstate": "23505",
+      "request_state": "sent",
+      "acceptances": 1,
+      "accepted_evidence_events": 0,
+      "recipient_state": "verified",
+      "passed": true,
+      "scope": "Constraint-only probe deliberately bypasses Workflow in the disposable test database."
+    }
+  ],
+  "isolation": {
+    "data": "Synthetic names, example.test email destinations and synthetic PDF bytes only.",
+    "database": "A newly created nonce scratch database was migrated and used independently of the ordinary test database.",
+    "source_test_database_untouched": true,
+    "scratch_removed": true,
+    "persistent_role_grants_changed": false,
+    "production_touched": false,
+    "external_messages_sent": false
+  },
+  "limits": [
+    "PDF rendering uses a synthetic adapter here; actual PDF preservation and rendering are covered separately.",
+    "Mail is memory-only and queue dispatch is faked; no provider delivery or network race is claimed.",
+    "This proves the five named database contention scenarios, not load testing, failover or distributed clock correctness."
+  ]
+}

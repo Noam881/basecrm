@@ -30,6 +30,8 @@ return Application::configure(basePath: dirname(__DIR__))
         ]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
+        // Recipient secrets and accepted document fields must never enter redirect old-input storage.
+        $exceptions->dontFlash(['token', 'code', 'values', 'drawings', 'consent', 'document_sha256']);
         $exceptions->shouldRenderJsonWhen(
             fn (Request $request) => $request->is('api/*') || $request->expectsJson(),
         );

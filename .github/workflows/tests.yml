@@ -34,7 +34,7 @@ jobs:
       - uses: shivammathur/setup-php@v2
         with:
           php-version: '8.5'
-          extensions: pdo_pgsql, intl, mbstring, zip
+          extensions: pdo_pgsql, intl, mbstring, zip, sodium
           coverage: none
       - uses: actions/setup-node@v4
         with:
@@ -50,6 +50,19 @@ jobs:
       - run: npm run typecheck
       - run: npm run check
       - run: node --test tests/Unit/*.test.mjs
+      - run: node --test packages/awove/signatures/tests/field-placement.test.mjs
       - run: vendor/bin/pint --test
       - run: vendor/bin/phpstan analyse --debug --no-progress --memory-limit=512M
-      - run: php artisan test --compact
+      - run: php artisan test --compact -d memory_limit=512M
+  signatures-pdf:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t basecrm-signatures-pdf:test packages/awove/signatures/tools
+      - name: Verify actual isolated Hebrew PDF rendering
+        run: >-
+          docker run --rm --network none --read-only --cap-drop=ALL
+          --security-opt=no-new-privileges --pids-limit=32 --memory=512m --cpus=1
+          --tmpfs /tmp:rw,noexec,nosuid,size=64m
+          --mount type=bind,source="$PWD/packages/awove/signatures/tools",target=/tests,readonly
+          --entrypoint python basecrm-signatures-pdf:test /tests/test_pdf_worker.py -v

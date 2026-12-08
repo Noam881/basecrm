@@ -22,6 +22,7 @@
         "awove/marketing": "1.0.0",
         "awove/nonprofit": "1.0.0",
         "awove/operations": "1.0.0",
+        "awove/signatures": "1.0.0",
         "awove/vault": "1.0.0",
         "inertiajs/inertia-laravel": "^3.0",
         "laravel/chisel": "^0.1.0",

@@ -1,0 +1,32 @@
+{
+  "schema": "base-signatures-recovery-result-1",
+  "synthetic_only": true,
+  "source_mutated_by_rehearsal": false,
+  "database_dump_restored": true,
+  "metadata_matches": true,
+  "ciphertext_inventory_matches": true,
+  "plaintext_artifacts_match": true,
+  "separate_signing_key_restored": true,
+  "individual_seals_verified": 2,
+  "wrong_application_key_refused": true,
+  "missing_ciphertext_refused": true,
+  "restored_credentials_revoked": true,
+  "restored_access_service_counts": {
+    "affected_requests": 1,
+    "invitations": 2,
+    "sessions": 0,
+    "challenges": 0,
+    "deliveries": 0
+  },
+  "restored_access_service_idempotent": true,
+  "restored_access_audit_retained": true,
+  "completed_requests": 1,
+  "artifacts": 12,
+  "artifact_sha256": "fd432fbc8e79a6bb73ac16e236f6e6480b31c9d21359aea951eea5169f13c857",
+  "backed_up_ciphertext_files": 48,
+  "database_backup_sha256": "ab082490612f741218e04104468bd3065e3a02de414b2c90947dab957cbe4705",
+  "restored_scratch_database_removed": true,
+  "restored_private_destination_removed": true,
+  "plaintext_bytes_verified": 95163,
+  "unreferenced_synthetic_ciphertext_files_in_fixture_backup": 36
+}

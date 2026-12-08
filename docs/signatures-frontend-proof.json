@@ -1,0 +1,72 @@
+{
+    "checked_at": "2026-12-08T13:37:19.454800+00:00",
+    "scope": "Local synthetic Signatures frontend acceptance; production was not accessed.",
+    "browser": {
+        "passed": 2,
+        "failed": 0,
+        "projects": ["desktop", "mobile"],
+        "locale": "he",
+        "direction": "rtl",
+        "duration_seconds": 92.7,
+        "checks": [
+            "template upload and field placement on portrait and rotated pages",
+            "keyboard field movement",
+            "canonical multipart schema survives save and full reload",
+            "draft correction preserves request and recipient details",
+            "separate recipient email verification contexts",
+            "typed signature and multiple drawn strokes plus tap-dot",
+            "two signed recipients and completed request",
+            "five final PDF placement checks with PDFium/Pillow",
+            "both final PDF pages rendered and visually inspected",
+            "contact profile shared table loads completed request",
+            "two completed-copy resend buttons visible",
+            "canonical session context survives bootstrap, verification and form redirects",
+            "all recipient action forms carry the authenticated session context",
+            "document download and preview images bind the same session context"
+        ],
+        "duration_scope": "Sum of desktop 51.2 seconds and mobile 41.5 seconds; Playwright total rounded to 1.6 minutes."
+    },
+    "pure_placement_tests": {
+        "passed": 6,
+        "failed": 0
+    },
+    "vue_typecheck": "passed",
+    "production_build": "passed",
+    "formatting": "passed",
+    "completed_copy_recovery_scope": "Browser checks verify the per-recipient controls are visible; backend delivery and rotation behavior is verified separately.",
+    "fixture_cleanup": "Dedicated synthetic records and ciphertext were removed; other installations were not changed.",
+    "screenshots_and_documents": "Retained privately and excluded from Git.",
+    "frontend_new_dependencies_added": false,
+    "tested_source_hashes": {
+        "packages/awove/signatures/resources/css/recipient.css": "ce80cb405cef1d931400e36ab1350aa86352e5f59249d32fc6fa784ba7d7d4b7",
+        "packages/awove/signatures/resources/js/components/DocumentPages.vue": "c0ccdc657947585c12d9bdec48e210b62549cb800c559e32857d1d9a63eb218e",
+        "packages/awove/signatures/resources/js/components/FieldPlacement.vue": "8165709e95a2ab20698d9be1ebb1f3969275a868d0fe3160b2efbe3744f5ff74",
+        "packages/awove/signatures/resources/js/components/FormErrors.vue": "d4482b74f162815f06dc5d3ae8cd46f95c3f0d7013726bf8c24f7635c49a3b37",
+        "packages/awove/signatures/resources/js/components/IdentitySelect.vue": "398964e1b268c18008011c10f1e44d51eb96775938e88b03eb7059c62dc9fff2",
+        "packages/awove/signatures/resources/js/components/ReadinessNotice.vue": "a76608aa31c5c0c77f5f377ed98a0a0150c72bf15e1a2ea9495a9fedab02d2f8",
+        "packages/awove/signatures/resources/js/components/SignaturesNav.vue": "14c297b38c083b739ca59db1e2b3fe2d04df1a903b326058cac4934cce0d5ad0",
+        "packages/awove/signatures/resources/js/fields.ts": "81f9441461c8d1d7d903b51b98ed13ec30bd825bc24a8524f17a0a8fc7478d7a",
+        "packages/awove/signatures/resources/js/pages/Signatures/Index.vue": "34357b4445c35ed01f0754bda284751dd4a294ca1976463bf50aa27cb2d0b1e5",
+        "packages/awove/signatures/resources/js/pages/Signatures/Prepare.vue": "4f8f331b8258307fcecda2acec3932fb4eb986e1dbf1fba399c87f4bf6ccee63",
+        "packages/awove/signatures/resources/js/pages/Signatures/Show.vue": "e7f5dc9d58800e3368814a0082010ff8c595714f71a86d4291846d869207980a",
+        "packages/awove/signatures/resources/js/pages/Signatures/Template.vue": "ca8e3ad8e03f2a5c1ce06c873e7c72bb29770187096aeb76e049d291d5df8c99",
+        "packages/awove/signatures/resources/js/panels/Signatures/Documents.vue": "d5d1bb28f9954cb915ff753c1e2404e043d6452e6e40bb9daf8387aeeaed4af3",
+        "packages/awove/signatures/resources/js/portal.ts": "5c9f50633f1e2556bbd94957d6bb28a3a87f7a54cdee79cb172c97a7403a7c69",
+        "packages/awove/signatures/resources/js/recipient.js": "32f0afb1c04effe2b0e62fb973970b40cf1aeb42d0b4ab43abf530cf274838c5",
+        "packages/awove/signatures/resources/js/types.ts": "3e111c824cae6a8c535d4e7aa25d857068175bca456876a9ae6b92cfe989412e",
+        "packages/awove/signatures/resources/views/recipient.blade.php": "fce8f7f700f7476a7de118ea659a15c5feac9d3698b81def535107dd12ba70e5",
+        "packages/awove/signatures/src/Http/GuestController.php": "0d3581250d64b2ebaf8733f68c71ca50bbb36abf90fc1dc73c542e6a5e24add7"
+    },
+    "tested_sources_match_current_tree": true,
+    "guest_controller_static_analysis": {
+        "passed": true,
+        "errors": 0,
+        "php_lint": "passed",
+        "pint": "passed",
+        "javascript_syntax": "passed"
+    },
+    "cross_tab_regression_scope": "Backend stale-tab refusal and side-effect assertions run separately; these browser journeys validate successful canonical-context navigation and signing.",
+    "test_harness_hashes": {
+        "packages/awove/signatures/tests/staff-journey.spec.ts": "58bb9dde0e6c230ee5c09bf9f2147a5702b3b20015048a7089e2e05eabd9e6a5"
+    }
+}

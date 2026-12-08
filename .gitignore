@@ -52,3 +52,4 @@ yarn-error.log
 /storage/installations/
 
 /.local-fixtures.json
+__pycache__/

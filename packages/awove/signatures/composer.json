@@ -1,0 +1,9 @@
+{
+  "name": "awove/signatures",
+  "version": "1.0.0",
+  "type": "library",
+  "license": "MIT",
+  "require": {"php": "^8.5", "ext-sodium": "*", "illuminate/support": "^13.0", "awove/crm-core": "^1.1", "maennchen/zipstream-php": "^3.2", "resend/resend-php": "^1.19"},
+  "autoload": {"psr-4": {"Awove\\Signatures\\": "src/"}},
+  "extra": {"laravel": {"providers": ["Awove\\Signatures\\SignaturesProvider"]}}
+}

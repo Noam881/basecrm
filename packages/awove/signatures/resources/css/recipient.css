@@ -1,0 +1,33 @@
+.signature-recipient {
+    max-width: 64rem;
+    margin-inline: auto;
+    padding: 24px;
+}
+.signature-document-pages {
+    display: grid;
+    gap: 24px;
+}
+.signature-document-pages figure {
+    margin: 0;
+}
+.signature-document-pages img {
+    display: block;
+    width: 100%;
+    height: auto;
+    border: 1px solid var(--md-sys-color-outline-variant);
+}
+.signature-drawing {
+    width: 100%;
+    height: auto;
+    border: 1px solid var(--md-sys-color-outline);
+    background: var(--md-sys-color-surface);
+    touch-action: none;
+}
+.signature-consent {
+    white-space: pre-wrap;
+}
+@media (max-width: 600px) {
+    .signature-recipient {
+        padding: 16px;
+    }
+}
