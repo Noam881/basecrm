@@ -9,6 +9,7 @@ use Awove\Signatures\Models\Delivery;
 use Awove\Signatures\Models\Recipient;
 use Awove\Signatures\Models\SignatureRequest;
 use Awove\Signatures\Services\Finalization;
+use Awove\Signatures\Services\MaintenanceSchedule;
 use Awove\Signatures\Services\Workflow;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
@@ -38,13 +39,19 @@ class Maintain extends Command
                 } catch (HttpException) { /* Another worker finished it. */
                 }
             }
-            foreach (SignatureRequest::whereIn('status', ['in_progress', 'finalizing'])->where(fn ($q) => $q->whereNull('last_error_at')->orWhere('last_error_at', '<=', now()->subMinutes(config('signatures.processing_retry_minutes', 15))))->limit(25)->pluck('id') as $id) {
-                app(Finalization::class)->advance($id);
+            $schedule = app(MaintenanceSchedule::class);
+            foreach ($schedule->claim('processing') as $id) {
+                DB::transaction(function () use ($id, $schedule) {
+                    $r = SignatureRequest::whereKey($id)->lockForUpdate()->first();
+                    if ($r && $schedule->eligible('processing', $id)) {
+                        app(Finalization::class)->advance($id);
+                    }
+                });
             }
-            foreach (SignatureRequest::whereIn('status', Workflow::ACTIVE)->where('expires_at', '>', now())->limit(50)->pluck('id') as $id) {
-                DB::transaction(function () use ($id) {
-                    $r = SignatureRequest::whereKey($id)->lockForUpdate()->firstOrFail();
-                    if (! config('signatures.reminders_enabled', true) || ! ($r->frozen_config['policy']['reminders'] ?? true) || ! in_array($r->status, Workflow::ACTIVE) || $r->expires_at->isPast()) {
+            foreach ($schedule->claim('reminders') as $id) {
+                DB::transaction(function () use ($id, $schedule) {
+                    $r = SignatureRequest::whereKey($id)->lockForUpdate()->first();
+                    if (! $r || ! $schedule->eligible('reminders', $id) || ! config('signatures.reminders_enabled', true) || ! ($r->frozen_config['policy']['reminders'] ?? true) || ! in_array($r->status, Workflow::ACTIVE) || $r->expires_at->isPast()) {
                         return;
                     }
                     $p = Recipient::where('request_id', $id)->whereIn('status', ['invited', 'verified'])->first();
