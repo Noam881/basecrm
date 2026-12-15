@@ -1,0 +1,63 @@
+{
+    "checked_at": "2026-12-08T13:18:43.213738+00:00",
+    "scope": "Isolated copied Composer MIRROR package profiles; package discovery, routes, production assets and pure unit checks only.",
+    "database_and_feature_tests_run": false,
+    "database_guard": "An unreachable loopback endpoint prevented accidental database access.",
+    "same_pure_unit_cases_repeated_per_profile": true,
+    "profiles": [
+        {
+            "profile": "core-only",
+            "kept_optional_packages": [],
+            "awove_packages_installed": ["awove/crm-core"],
+            "mirrored_packages": true,
+            "removed_optional_source_and_vendor_absent": true,
+            "production_build": "passed",
+            "portal_entries": [],
+            "signing_route_count": 0,
+            "guest_view": null,
+            "backend_scope": "ImportFieldConflictTest pure unit only; no database or core workflow tests",
+            "unit": {
+                "passed": 43,
+                "assertions": 103,
+                "database_access": false
+            },
+            "unreachable_database_guard": {
+                "host": "127.0.0.1",
+                "port": 1
+            },
+            "production_access": false
+        },
+        {
+            "profile": "signatures-only",
+            "kept_optional_packages": ["awove/signatures"],
+            "awove_packages_installed": ["awove/crm-core", "awove/signatures"],
+            "mirrored_packages": true,
+            "removed_optional_source_and_vendor_absent": true,
+            "production_build": "passed",
+            "portal_entries": [
+                "vendor/awove/signatures/resources/js/portal.ts"
+            ],
+            "signing_route_count": 29,
+            "guest_view": {
+                "entry": "vendor/awove/signatures/resources/js/portal.ts",
+                "portal_script_referenced": true,
+                "staff_app_script_absent": true,
+                "rendered_without_database": true
+            },
+            "backend_scope": "ImportFieldConflictTest pure unit only; no database or core workflow tests",
+            "unit": {
+                "passed": 43,
+                "assertions": 103,
+                "database_access": false
+            },
+            "unreachable_database_guard": {
+                "host": "127.0.0.1",
+                "port": 1
+            },
+            "production_access": false
+        }
+    ],
+    "temporary_copies_removed": true,
+    "working_installation_dependencies_changed": false,
+    "production_access": false
+}
