@@ -1,0 +1,63 @@
+{
+  "reviewed_on": "2026-12-15",
+  "prior_reviewed_commit": "dda9f3a918c08504649ea0d17ecd831027853774",
+  "scope": [
+    "Durable first-send attempts and expired lease recovery",
+    "Signing key path refusal for public disk targets/aliases"
+  ],
+  "production_changed": false,
+  "synthetic_only": true,
+  "before_fix": {
+    "key_paths": {
+      "tests": 2,
+      "failed": 2
+    },
+    "provider_acceptance_then_database_rollback": {
+      "tests": 1,
+      "failed": 1,
+      "expected": "durable sending attempt",
+      "observed": "pending with rolled-back attempt counter"
+    }
+  },
+  "final_backend": {
+    "tests": 82,
+    "passed": 82,
+    "assertions": 1045,
+    "delivery_recovery_cases": 16,
+    "native_worker_integration_executed": false,
+    "native_worker_reason": "Previous temporary Python environment no longer exists; independent restricted PDF CI job remains required.",
+    "actual_worker_termination_tested": false,
+    "postgresql_transaction_abort_tested": true,
+    "isolated_database": "base_test"
+  },
+  "static_and_release_checks": {
+    "phpstan_errors": 0,
+    "pint": "passed",
+    "deployment_footprint_cases": 8,
+    "locked_local_platform_requirements": "passed",
+    "composer_versions_changed_in_this_feature": false
+  },
+  "baseline_audit": {
+    "baseline_commit": "ce36620fe91d636c5c3374eceeb60cd34d7ae955",
+    "runtime_advisories": 50,
+    "affected_unchanged_packages": 6,
+    "remediation": "separate dependency security PR; not treated as solved by these code fixes"
+  },
+  "delivery": {
+    "lease_seconds": 120,
+    "maximum_claimed_attempts": 3,
+    "automatic_retry_window_hours": 23,
+    "maintenance_batch_limit": 100,
+    "terminal_webhook_clears_credentials": true,
+    "retry_authority_and_credential_rechecked": true
+  },
+  "ci": "Must be checked for the newly pushed commit; previous green runs do not establish this result.",
+  "tested_source_sha256": {
+    "packages/awove/signatures/src/Services/Integrity.php": "02a811eebb96573a986faf4c86ad497f633537f1a9140ce85148618878ebf8c4",
+    "packages/awove/signatures/src/Services/Deliveries.php": "0eda2fd7368b03c2e12c84f4848a60ec6b949c88bf1d2a78ad21baefa67e2ef4",
+    "packages/awove/signatures/src/Http/WebhookController.php": "4ba0f89b072115efdf4e9889a7d1f029b7c16778228852ccc3a3b0a7dfc79cac",
+    "packages/awove/signatures/src/Console/Maintain.php": "d1d08956cea678a8b3b98f8bcaf8d0caa4dc6394c39462f9ccd76ff72cdee257",
+    "tests/Feature/SignaturesInfrastructureTest.php": "642d4d735be3a14bcd23963e2dd0fb04d12a22f20f92079ff3c2e447fcc76fd8",
+    "tests/Feature/SignaturesDeliveryRecoveryTest.php": "720748c87cd41da92de65973381af688d1f8b0583188acc558e0eb1b10802b6e"
+  }
+}
