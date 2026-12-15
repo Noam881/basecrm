@@ -1,0 +1,34 @@
+{
+    "optional_package_absent": true,
+    "kept_packages": ["awove/signatures"],
+    "removed_packages": [
+        "awove/assets",
+        "awove/customer-service",
+        "awove/example-service-details",
+        "awove/executive",
+        "awove/finance",
+        "awove/hr",
+        "awove/knowledge",
+        "awove/marketing",
+        "awove/nonprofit",
+        "awove/operations",
+        "awove/vault"
+    ],
+    "php_package_discovery": "passed",
+    "backend_core_workflow": "not_run_in_this_check",
+    "backend_filter": "ImportFieldConflictTest",
+    "frontend_production_build": "passed",
+    "core_version": "1.1.0",
+    "mirrored_path_packages": true,
+    "backend_scope": "pure_unit_no_database",
+    "backend_unit_cases": 43,
+    "backend_unit_assertions": 103,
+    "portal_entries": ["vendor/awove/signatures/resources/js/portal.ts"],
+    "signing_route_count": 29,
+    "guest_blade_mirrored_entry": {
+        "entry": "vendor/awove/signatures/resources/js/portal.ts",
+        "portal_script_referenced": true,
+        "staff_app_script_absent": true,
+        "rendered_without_database": true
+    }
+}

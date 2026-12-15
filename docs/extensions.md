@@ -35,6 +35,8 @@ Other classes, HTTP response shapes and database details are internal. Contract 
 
 Endpoints return 404 while disabled, even if a user has its permissions. Enabled endpoints additionally authorize the parent lead view/update policy and the relevant module permission. The Vue form independently hides edits without the edit permission. Disabling removes panel/navigation contributions and guards events; rows remain. Re-enable exposes the retained data. Migrations run only during deployment, never a request.
 
+Installed packages may provide `resources/js/portal.ts` as a standalone Vite entry. The host discovers only existing installed entries (including local Composer symlinks); physically absent modules contribute no entry. A portal can reuse the host's exported `mountMaterialInteractions()` and shared CSS/fonts without booting Inertia or inheriting CRM shared props. Its server routes must separately define their session, action authorization, CSRF, headers and data boundary. Signatures uses this for external recipients; module disablement still blocks its routes. Resolve the entry's real path relative to the application for `@vite`, so symlinked development packages and mirrored release packages use their actual manifest keys.
+
 ## Add a third fictional installation
 
 1. Place a new non-secret manifest in `installations/examples/gamma/manifest.json` (real clients use private deployment-controlled paths). Choose name, local logo/favicon paths, supported theme and locale, terminology, IANA timezone, field definitions and enabled module IDs. Free-form colors remain unsupported. Choose labels for stable status IDs through `statuses`.
