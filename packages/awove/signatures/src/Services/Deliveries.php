@@ -12,15 +12,18 @@ use Awove\Signatures\Models\Invitation;
 use Awove\Signatures\Models\Recipient;
 use Awove\Signatures\Models\SignatureRequest;
 use Awove\Signatures\Models\SigningSession;
+use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Lang;
 
 final class Deliveries
 {
+    private const LEASE_SECONDS = 120;
+
     public function queue(SignatureRequest $r, Recipient $p, string $kind, string $unique, array $payload = [], #[\SensitiveParameter] array $secrets = [], ?int $actorId = null): Delivery
     {
         abort_unless($p->request_id === $r->id && in_array($kind, ['invitation', 'reminder', 'verification', 'copy'], true), 403);
-        unset($payload['actor_id'], $payload['authorization_ability'], $payload['origin_delivery_id']);
+        unset($payload['actor_id'], $payload['authorization_ability'], $payload['origin_delivery_id'], $payload['first_attempt_at']);
         if ($kind === 'verification') {
             $challenge = Challenge::whereKey($payload['challenge_id'] ?? '')->where('request_id', $r->id)->where('recipient_id', $p->id)->firstOrFail();
             $payload = [...$payload, ...$this->authorityForSession($challenge->session)];
@@ -59,53 +62,34 @@ final class Deliveries
             return;
         }
         $meta = Delivery::findOrFail($id);
-        // Persist invitation/secret material BEFORE any external side effect. A rollback after
-        // provider acceptance can then retry the identical payload with the same provider key.
-        DB::transaction(function () use ($meta) {
+        $lease = $this->claim($meta);
+        if ($lease === null) {
+            return;
+        }
+        // The attempt marker and its credential are already durable. Keep the request lock
+        // across the provider call so cancellation, rotation and another worker cannot race it.
+        DB::transaction(function () use ($meta, $lease) {
             $r = SignatureRequest::whereKey($meta->request_id)->lockForUpdate()->firstOrFail();
             $d = Delivery::whereKey($meta->id)->lockForUpdate()->firstOrFail();
-            if (! in_array($d->status, ['pending', 'retry']) || $d->kind === 'verification' || $d->invitation_id) {
+            if ($d->status !== 'sending' || ! is_string($d->lease_token) || ! hash_equals($d->lease_token, $lease)
+                || $d->lease_expires_at === null || $d->lease_expires_at->isPast()) {
                 return;
             }
             $p = Recipient::whereKey($d->recipient_id)->lockForUpdate()->firstOrFail();
-            if (! $this->current($r, $p, $d)) {
-                return;
-            }
-            $token = app(GuestAccess::class)->token();
-            $invitation = Invitation::create(['request_id' => $r->id, 'recipient_id' => $p->id, 'purpose' => $d->kind === 'copy' ? 'copy' : 'signing',
-                'token_hash' => hash('sha256', $token), 'expires_at' => $d->kind === 'copy' ? now()->addDays(config('signatures.copy_days', 30)) : $r->expires_at]);
-            $d->update(['invitation_id' => $invitation->id, 'secret_payload' => ['token' => $token]]);
-        });
-        // Request lock orders mail, signing, cancellation and reminders consistently.
-        DB::transaction(function () use ($meta) {
-            $r = SignatureRequest::whereKey($meta->request_id)->lockForUpdate()->firstOrFail();
-            $d = Delivery::whereKey($meta->id)->lockForUpdate()->firstOrFail();
-            if (! in_array($d->status, ['pending', 'retry']) || ($d->next_attempt_at && $d->next_attempt_at->isFuture())) {
-                return;
-            }
-            $p = Recipient::whereKey($d->recipient_id)->lockForUpdate()->firstOrFail();
-            if (! $this->current($r, $p, $d)) {
-                $d->update(['status' => 'suppressed', 'secret_payload' => []]);
+            if (! $this->current($r, $p, $d) || ! $this->credentialCurrent($d)) {
+                $this->suppress($d);
 
                 return;
             }
-            // Resend's idempotency window is 24h. Never blindly retry an ambiguous old send outside it.
-            if ($d->attempts > 0 && $d->created_at->lt(now()->subHours(23))) {
-                $d->update(['status' => 'failed', 'last_error_code' => 'DELIVERY_RECONCILIATION_REQUIRED', 'secret_payload' => []]);
+            if ($this->outsideRetryWindow($d)) {
+                $this->reconcile($r, $d);
 
                 return;
             }
-            $d->increment('attempts');
-            $d->update(['status' => 'sending']);
             try {
                 $secrets = $d->secret_payload ?? [];
                 if ($d->kind === 'verification') {
                     $challenge = Challenge::findOrFail($d->payload['challenge_id']);
-                    if ($challenge->revoked_at || $challenge->consumed_at || $challenge->expires_at->isPast() || empty($secrets['code'])) {
-                        $d->update(['status' => 'suppressed', 'secret_payload' => []]);
-
-                        return;
-                    }
                     if ($p->verification_method === 'sms') {
                         $providerId = app(SmsGateway::class)->sendCode($p->phone, $secrets['code'], $r->language, $d->idempotency_key);
                         $outcome = ['provider' => 'sms', 'id' => $providerId];
@@ -115,25 +99,123 @@ final class Deliveries
                     $challenge->update(['last_sent_at' => now()]);
                 } else {
                     $invitation = Invitation::findOrFail($d->invitation_id);
-                    if ($invitation->revoked_at || $invitation->exchanged_at || empty($secrets['token'])) {
-                        $d->update(['status' => 'suppressed', 'secret_payload' => []]);
-
-                        return;
-                    }
                     $url = rtrim(config('app.url'), '/').'/sign/invitation/'.$invitation->id.'#'.$secrets['token'];
                     $outcome = $this->mail($r, $p, $d, null, $url);
                 }
-                $d->update(['status' => 'accepted', 'provider' => $outcome['provider'], 'provider_message_id' => $outcome['id'], 'accepted_at' => now(), 'secret_payload' => [], 'last_error_code' => null]);
+                $d->update(['status' => 'accepted', 'provider' => $outcome['provider'], 'provider_message_id' => $outcome['id'], 'accepted_at' => now(),
+                    'secret_payload' => [], 'last_error_code' => null, 'lease_token' => null, 'lease_expires_at' => null, 'next_attempt_at' => null]);
                 app(Evidence::class)->append($r, 'delivery_accepted', ['delivery_id' => $d->id, 'kind' => $d->kind, 'provider' => $outcome['provider']], $p->id);
             } catch (\Throwable) {
-                // Provider errors can contain bodies, destinations or credentials. Persist only this safe code.
-                $d->update(['status' => $d->attempts >= 3 ? 'failed' : 'retry', 'failed_at' => now(), 'last_error_code' => 'DELIVERY_PROVIDER_FAILED', 'next_attempt_at' => now()->addMinutes(2)]);
+                // Database/worker interruption can roll this whole transaction back. The separate
+                // committed claim still records ambiguity, and maintenance recovers its expired lease.
+                $d->update(['status' => $d->attempts >= 3 ? 'failed' : 'retry', 'failed_at' => now(), 'last_error_code' => 'DELIVERY_PROVIDER_FAILED',
+                    'next_attempt_at' => now()->addMinutes(2), 'lease_token' => null, 'lease_expires_at' => null]);
                 if ($d->attempts >= 3) {
                     $d->update(['secret_payload' => []]);
                 }
                 app(Evidence::class)->append($r, 'delivery_failed', ['delivery_id' => $d->id, 'kind' => $d->kind], $p->id, result: 'failed');
             }
         });
+    }
+
+    /** Claim once, and commit before any external side effect. Never rotate an existing credential. */
+    private function claim(Delivery $meta): ?string
+    {
+        return DB::transaction(function () use ($meta) {
+            $r = SignatureRequest::whereKey($meta->request_id)->lockForUpdate()->firstOrFail();
+            $d = Delivery::whereKey($meta->id)->lockForUpdate()->firstOrFail();
+            $recovering = $d->status === 'sending';
+            if ($recovering) {
+                if ($d->lease_expires_at !== null && $d->lease_expires_at->isFuture()) {
+                    return null;
+                }
+            } elseif (! in_array($d->status, ['pending', 'retry']) || ($d->next_attempt_at && $d->next_attempt_at->isFuture())) {
+                return null;
+            }
+            $p = Recipient::whereKey($d->recipient_id)->lockForUpdate()->firstOrFail();
+            if (! $this->current($r, $p, $d)) {
+                $this->suppress($d);
+
+                return null;
+            }
+            if (($d->attempts > 0 || $recovering) && ($this->outsideRetryWindow($d) || $d->attempts >= 3)) {
+                $this->reconcile($r, $d);
+
+                return null;
+            }
+            if ($d->kind !== 'verification' && $d->invitation_id === null) {
+                $token = app(GuestAccess::class)->token();
+                $invitation = Invitation::create(['request_id' => $r->id, 'recipient_id' => $p->id, 'purpose' => $d->kind === 'copy' ? 'copy' : 'signing',
+                    'token_hash' => hash('sha256', $token), 'expires_at' => $d->kind === 'copy' ? now()->addDays(config('signatures.copy_days', 30)) : $r->expires_at]);
+                $d->invitation_id = $invitation->id;
+                $d->secret_payload = ['token' => $token];
+            }
+            if (! $this->credentialCurrent($d)) {
+                $this->suppress($d);
+
+                return null;
+            }
+            $payload = $d->payload ?? [];
+            // Legacy attempted rows use queue creation time conservatively; a fresh first dispatch
+            // starts its own window, even if it waited in the queue for several days.
+            $payload['first_attempt_at'] = $d->attempts === 0 && ! $recovering
+                ? now()->utc()->toIso8601String() : $this->firstAttempt($d)->utc()->toIso8601String();
+            $lease = bin2hex(random_bytes(32));
+            $d->fill(['status' => 'sending', 'attempts' => $d->attempts + 1, 'payload' => $payload, 'lease_token' => $lease,
+                'lease_expires_at' => now()->addSeconds(self::LEASE_SECONDS), 'next_attempt_at' => null])->save();
+
+            return $lease;
+        });
+    }
+
+    private function credentialCurrent(Delivery $d): bool
+    {
+        $secrets = $d->secret_payload ?? [];
+        if ($d->kind === 'verification') {
+            $challenge = Challenge::whereKey($d->payload['challenge_id'] ?? '')->where('request_id', $d->request_id)->where('recipient_id', $d->recipient_id)->first();
+
+            return $challenge && ! $challenge->revoked_at && ! $challenge->consumed_at && $challenge->expires_at->isFuture() && ! empty($secrets['code']);
+        }
+        $invitation = Invitation::whereKey($d->invitation_id)->where('request_id', $d->request_id)->where('recipient_id', $d->recipient_id)->first();
+
+        return $invitation && ! $invitation->revoked_at && ! $invitation->exchanged_at && $invitation->expires_at->isFuture() && ! empty($secrets['token']);
+    }
+
+    private function firstAttempt(Delivery $d): ?CarbonImmutable
+    {
+        if (! array_key_exists('first_attempt_at', $d->payload ?? [])) {
+            return $d->created_at?->toImmutable();
+        }
+        $value = $d->payload['first_attempt_at'];
+        if (! is_string($value) || ! preg_match('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/D', $value)) {
+            return null;
+        }
+        try {
+            $time = CarbonImmutable::parse($value);
+
+            return $time->isFuture() ? null : $time;
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    private function outsideRetryWindow(Delivery $d): bool
+    {
+        $first = $this->firstAttempt($d);
+
+        return $first === null || $first->lte(now()->subHours(23));
+    }
+
+    private function suppress(Delivery $d): void
+    {
+        $d->update(['status' => 'suppressed', 'secret_payload' => [], 'lease_token' => null, 'lease_expires_at' => null, 'next_attempt_at' => null]);
+    }
+
+    private function reconcile(SignatureRequest $r, Delivery $d): void
+    {
+        $d->update(['status' => 'failed', 'failed_at' => now(), 'last_error_code' => 'DELIVERY_RECONCILIATION_REQUIRED',
+            'secret_payload' => [], 'lease_token' => null, 'lease_expires_at' => null, 'next_attempt_at' => null]);
+        app(Evidence::class)->append($r, 'delivery_failed', ['delivery_id' => $d->id, 'kind' => $d->kind, 'code' => 'DELIVERY_RECONCILIATION_REQUIRED'], $d->recipient_id, result: 'failed');
     }
 
     private function current(SignatureRequest $r, Recipient $p, Delivery $d): bool

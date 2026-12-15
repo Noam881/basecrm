@@ -58,7 +58,8 @@ final class WebhookController
             $status = match ($type) {
                 'email.delivered' => 'delivered', 'email.bounced' => 'bounced', default => 'failed'
             };
-            $delivery->update(['provider' => 'resend', 'provider_message_id' => $id, 'status' => $status, $status.'_at' => now()]);
+            $delivery->update(['provider' => 'resend', 'provider_message_id' => $id, 'status' => $status, $status.'_at' => now(),
+                'secret_payload' => [], 'lease_token' => null, 'lease_expires_at' => null, 'next_attempt_at' => null]);
             app(Evidence::class)->append($r, 'delivery_'.$status, ['delivery_id' => $delivery->id, 'webhook_id' => $request->header('svix-id')], $delivery->recipient_id);
         });
 

@@ -67,7 +67,10 @@ class Maintain extends Command
                     }
                 });
             }
-            foreach (Delivery::whereIn('status', ['pending', 'retry'])->where(fn ($q) => $q->whereNull('next_attempt_at')->orWhere('next_attempt_at', '<=', now()))->limit(100)->pluck('id') as $id) {
+            foreach (Delivery::where(fn ($q) => $q
+                ->where(fn ($pending) => $pending->whereIn('status', ['pending', 'retry'])->where(fn ($due) => $due->whereNull('next_attempt_at')->orWhere('next_attempt_at', '<=', now())))
+                ->orWhere(fn ($sending) => $sending->where('status', 'sending')->where(fn ($lease) => $lease->whereNull('lease_expires_at')->orWhere('lease_expires_at', '<=', now()))))
+                ->orderBy('created_at')->orderBy('id')->limit(100)->pluck('id') as $id) {
                 SendDelivery::dispatch($id);
             }
         }
