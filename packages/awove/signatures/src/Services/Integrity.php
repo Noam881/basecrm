@@ -94,6 +94,12 @@ class Integrity
         if (! str_starts_with($path, '/') || str_contains($path, "\0")) {
             return false;
         }
+        try {
+            // Persistent public disks can live outside the release tree and be reached through aliases.
+            Artifacts::assertPrivateLocalPath($path);
+        } catch (\RuntimeException) {
+            return false;
+        }
         $parts = [];
         foreach (explode('/', $path) as $part) {
             if ($part === '' || $part === '.') {

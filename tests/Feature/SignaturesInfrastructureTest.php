@@ -171,6 +171,47 @@ it('generates external owner-only keys without replacing files or printing secre
         ->and(file_get_contents($new))->toBe($before);
 });
 
+it('refuses key generation in canonical public disk targets and aliases before writing key material', function () {
+    $target = $this->signatureKeyDirectory.'/external-public-disk';
+    mkdir($target, 0700);
+    $webAlias = public_path('signature-public-key-disk-'.bin2hex(random_bytes(6)));
+    $privateAlias = $this->signatureKeyDirectory.'/public-disk-alias';
+    symlink($target, $webAlias);
+    symlink($target, $privateAlias);
+    config(['filesystems.disks.public.root' => $webAlias]);
+    try {
+        foreach ([$target.'/new-key.json', $privateAlias.'/new-key.json', $webAlias.'/new-key.json'] as $path) {
+            // These aliases point to an empty synthetic directory, never to an actual signing key.
+            expect(Integrity::externalPath($path))->toBeFalse();
+            expect(Artisan::call('signatures:keygen', ['path' => $path, '--key-id' => 'synthetic-public-refusal']))->toBe(1)
+                ->and(Artisan::output())->not->toContain('Private sealing key created.')
+                ->and(scandir($target))->toBe(['.', '..']);
+        }
+    } finally {
+        unlink($webAlias);
+        unlink($privateAlias);
+    }
+});
+
+it('refuses sealing readiness when a valid external key is inside the configured public disk target', function () {
+    $integrity = app(Integrity::class);
+    expect($integrity->ready())->toBeTrue();
+    $before = file_get_contents($this->signatureKeyPath);
+    $alias = $this->signatureKeyDirectory.'/public-root-alias';
+    symlink($this->signatureKeyDirectory, $alias);
+    try {
+        // Model an externally mounted public disk without linking any synthetic key into the web root.
+        foreach ([$this->signatureKeyDirectory, $alias] as $publicRoot) {
+            config(['filesystems.disks.public.root' => $publicRoot]);
+            expect($integrity->ready())->toBeFalse()
+                ->and(Integrity::externalPath($this->signatureKeyPath))->toBeFalse()
+                ->and(file_get_contents($this->signatureKeyPath))->toBe($before);
+        }
+    } finally {
+        unlink($alias);
+    }
+});
+
 it('independently verifies a complete manifest individual consent and document revisions and detects tampering', function () {
     $directory = $this->signatureKeyDirectory.'/export';
     mkdir($directory, 0700);
